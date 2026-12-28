@@ -7,7 +7,7 @@ permissions: { contents: read }
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Core tests
@@ -28,6 +28,32 @@ jobs:
           xcodebuild build -project Nabra.xcodeproj -scheme Nabra -configuration Release -derivedDataPath dd \
             -destination 'generic/platform=iOS' -skipMacroValidation -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee build.log | grep -E "error:|warning: .*App/|BUILD|fatal" | sort -u
+      - name: Build with Apple cloud and whole-phone control
+        run: |
+          set -o pipefail
+          xcodebuild build -project Nabra.xcodeproj -scheme Nabra -configuration Debug -derivedDataPath dd \
+            -destination 'generic/platform=iOS' -skipMacroValidation -skipPackagePluginValidation EXTRA_FLAGS=APPLE_CLOUD \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee build2.log | grep -E "error:|BUILD" | sort -u
+      - name: Run in Simulator
+        run: |
+          set -o pipefail
+          SIM=$(xcrun simctl list devices available | grep -E "iPhone 1[78] Pro Max" | tail -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM"
+          xcodebuild build -project Nabra.xcodeproj -scheme Nabra -configuration Debug -derivedDataPath sim \
+            -destination "id=$SIM" -skipMacroValidation -skipPackagePluginValidation COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tee build3.log | grep -E "error:|BUILD" | sort -u
+          xcrun simctl install "$SIM" sim/Build/Products/Debug-iphonesimulator/Nabra.app
+          ID=com.malekalhamwe.nabra; mkdir -p shots
+          for l in ar en; do for s in none settings library; do
+            xcrun simctl launch --terminate-running-process "$SIM" $ID -language $l -screen $s
+            sleep 8; xcrun simctl io "$SIM" screenshot --type=jpeg "shots/$l-$s.jpg"
+          done; done
+          (xcrun simctl launch --console-pty --terminate-running-process "$SIM" $ID -selftest > selftest.log 2>&1 &) ; sleep 60
+          grep SELFTEST selftest.log || tail -40 selftest.log
+          grep -q "SELFTEST DONE failures=0" selftest.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots, if-no-files-found: ignore }
       - name: Errors
         if: failure()
-        run: grep -nE "error:|fatal" build.log | sort -u | head -80
+        run: grep -hE "error:|fatal" build*.log | sort -u | head -80

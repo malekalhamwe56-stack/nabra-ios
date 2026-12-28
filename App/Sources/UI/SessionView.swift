@@ -42,6 +42,11 @@ struct SessionView: View {
         }
         .task {
             await app.refresh()
+            #if DEBUG
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-selftest") { return await SelfTest.run(app.web) }
+            if let i = arguments.firstIndex(of: "-screen") { return sheet = Sheet(rawValue: arguments[i + 1]) }
+            #endif
             if app.ready.isEmpty { sheet = .settings }
         }
     }
