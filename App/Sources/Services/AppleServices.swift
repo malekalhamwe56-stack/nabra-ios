@@ -7,7 +7,7 @@ actor AppleServices: DeviceServices {
 
     func perform(_ action: AgentAction) async throws -> String {
         switch action {
-        case .createReminder(let title, let due):
+        case .reminder(let title, let due):
             guard try await store.requestFullAccessToReminders() else {
                 throw ActionError("The user has not allowed access to Reminders")
             }
@@ -21,7 +21,7 @@ actor AppleServices: DeviceServices {
             }
             try store.save(reminder, commit: true)
             return "Reminder saved"
-        case .createEvent(let title, let start, let end):
+        case .event(let title, let start, let end):
             guard try await store.requestWriteOnlyAccessToEvents() else {
                 throw ActionError("The user has not allowed access to Calendar")
             }

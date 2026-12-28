@@ -114,7 +114,7 @@ enum Brain: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    private func ask(_ model: some LanguageModel, _ step: StepContext) async throws -> Decision {
+    private func ask(_ model: some FoundationModels.LanguageModel, _ step: StepContext) async throws -> Decision {
         let instructions = StepContext.instructions(mode: step.mode, language: step.language)
         let session = LanguageModelSession(model: model) { instructions }
         let answer = try await session.respond(to: step.prompt(budget: budget), generating: NextStep.self,
