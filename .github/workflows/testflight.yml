@@ -1,0 +1,58 @@
+name: TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      apple_cloud:
+        description: Apple approved Private Cloud Compute for my account
+        type: boolean
+        default: false
+permissions: { contents: read }
+concurrency: { group: testflight }
+jobs:
+  upload:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      APP_ID: ${{ vars.APP_ID }}
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      CLOUD: ${{ inputs.apple_cloud }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check setup
+        env: { KEY: "${{ secrets.ASC_KEY_P8 }}" }
+        run: |
+          for n in APP_ID TEAM_ID ASC_KEY_ID ASC_ISSUER_ID KEY; do
+            [ -n "${!n}" ] || { echo "::error::$n is missing. See README, section TestFlight."; bad=1; }
+          done
+          [ -z "$bad" ] || exit 1
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
+      - name: Core tests
+        run: swift test --package-path Core
+      - name: Generate project
+        run: |
+          brew install xcodegen && xcodegen generate
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          FLAGS="APP_ID=$APP_ID DEVELOPMENT_TEAM=$TEAM_ID CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER"
+          if [ "$CLOUD" = true ]; then FLAGS="$FLAGS EXTRA_FLAGS=APPLE_CLOUD ENTITLEMENTS_FILE=NabraCloud.entitlements"; fi
+          echo "FLAGS=$FLAGS" >> "$GITHUB_ENV"
+          echo "AUTH=-allowProvisioningUpdates -authenticationKeyPath $RUNNER_TEMP/key.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID" >> "$GITHUB_ENV"
+      - name: Archive
+        run: |
+          set -o pipefail
+          xcodebuild archive -project Nabra.xcodeproj -scheme Nabra -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Nabra.xcarchive" -skipMacroValidation -skipPackagePluginValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO $FLAGS $AUTH 2>&1 | tee archive.log | grep -E "error:|ARCHIVE" | sort -u
+      - name: Upload
+        run: |
+          cat > export.plist <<P
+          <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+          <key>method</key><string>app-store-connect</string><key>destination</key><string>upload</string>
+          <key>signingStyle</key><string>automatic</string><key>teamID</key><string>$TEAM_ID</string>
+          </dict></plist>
+          P
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Nabra.xcarchive" -exportPath out -exportOptionsPlist export.plist $AUTH
+      - name: Clean up
+        if: always()
+        run: rm -f "$RUNNER_TEMP/key.p8"
