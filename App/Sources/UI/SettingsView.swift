@@ -18,7 +18,7 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    ForEach(Brain.allCases) { BrainRow(brain: $0) }
+                    ForEach(Brain.ranked) { BrainRow(brain: $0) }
                     if app.ready.count > 1 {
                         Picker(app.t("استعمل", "Use"), selection: $app.preferred) {
                             Text(app.t("تلقائي", "Automatic")).tag(Brain?.none)

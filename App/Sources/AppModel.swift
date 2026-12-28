@@ -70,7 +70,7 @@ final class AppModel {
 
     /// Strongest first. Everything after the first is a fallback.
     var ready: [Brain] {
-        let all = Brain.allCases.filter { statuses[$0] == .ready }
+        let all = Brain.ranked.filter { statuses[$0] == .ready }
         guard let preferred, all.contains(preferred) else { return all }
         return [preferred] + all.filter { $0 != preferred }
     }

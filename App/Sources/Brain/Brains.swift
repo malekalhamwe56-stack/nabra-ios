@@ -36,7 +36,11 @@ enum Brain: String, CaseIterable, Identifiable, Sendable {
 
     var downloadSize: String { self == .qwen4B ? "3.1 GB" : "1.8 GB" }
 
-    static var recommendedDownload: Brain { ProcessInfo.processInfo.physicalMemory > 10_000_000_000 ? .qwen4B : .qwen2B }
+    /// iPhones with 12 GB get Apple's 20-billion-parameter on-device model. Smaller ones get a 3-billion one, which Qwen beats in Arabic.
+    private static let isLargeDevice = ProcessInfo.processInfo.physicalMemory > 10_000_000_000
+
+    /// Strongest first for this iPhone.
+    static let ranked: [Brain] = isLargeDevice ? [.appleCloud, .apple, .qwen4B, .qwen2B] : [.appleCloud, .qwen2B, .apple, .qwen4B]
 
     // MARK: Models
 
