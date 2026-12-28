@@ -18,7 +18,9 @@ jobs:
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - uses: actions/cache@v4
         with:
-          path: dd
+          path: |
+            dd
+            sim
           key: dd-${{ github.sha }}
           restore-keys: dd-
           save-always: true
@@ -51,6 +53,14 @@ jobs:
           (xcrun simctl launch --console-pty --terminate-running-process "$SIM" $ID -selftest > selftest.log 2>&1 &) ; sleep 60
           grep SELFTEST selftest.log || tail -40 selftest.log
           grep -q "SELFTEST DONE failures=0" selftest.log
+      - name: Screenshot previews
+        if: always()
+        run: |
+          for f in shots/*.jpg; do
+            [ -f "$f" ] || continue
+            sips --resampleWidth 420 -s formatOptions 60 "$f" --out small.jpg >/dev/null
+            echo "SHOT $(basename "$f") $(base64 -i small.jpg | tr -d '\n')"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots, if-no-files-found: ignore }
