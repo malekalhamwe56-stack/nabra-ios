@@ -48,6 +48,11 @@ jobs:
           xcodebuild archive -project Nabra.xcodeproj -scheme Nabra -destination 'generic/platform=iOS' \
             -archivePath "$RUNNER_TEMP/Nabra.xcarchive" -skipMacroValidation -skipPackagePluginValidation \
             COMPILER_INDEX_STORE_ENABLE=NO $FLAGS $AUTH 2>&1 | tee archive.log | grep -E "error:|ARCHIVE" | sort -u
+      - name: Check that it is for iPhone only
+        run: |
+          for i in "$RUNNER_TEMP"/Nabra.xcarchive/Products/Applications/Nabra.app/{Info.plist,PlugIns/*/Info.plist}; do
+            f=$(plutil -extract UIDeviceFamily json -o - "$i"); echo "$i $f"; [ "$f" = "[1]" ] || exit 1
+          done
       - name: Upload
         run: |
           cat > export.plist <<P
