@@ -13,7 +13,7 @@ struct TaskActivity: Widget {
             HStack(spacing: 14) {
                 PhaseIcon(phase: context.state.phase).font(.title2).frame(width: 32)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(context.attributes.goal).font(.headline).lineLimit(1)
+                    Text(context.state.title).font(.headline).lineLimit(1)
                     Text(context.state.detail.isEmpty ? context.state.status : context.state.detail)
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -28,9 +28,9 @@ struct TaskActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { PhaseIcon(phase: context.state.phase).font(.title2).padding(.leading, 4) }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.step > 0 { Text(context.state.step, format: .number).monospacedDigit().padding(.trailing, 4) }
+                    if context.state.step > 0, !context.state.phase.isResting { Text(context.state.step, format: .number).monospacedDigit().padding(.trailing, 4) }
                 }
-                DynamicIslandExpandedRegion(.center) { Text(context.attributes.goal).font(.headline).lineLimit(1) }
+                DynamicIslandExpandedRegion(.center) { Text(context.state.title).font(.headline).lineLimit(1) }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack {
                         Text(context.state.detail.isEmpty ? context.state.status : context.state.detail)
@@ -42,7 +42,11 @@ struct TaskActivity: Widget {
             } compactLeading: {
                 PhaseIcon(phase: context.state.phase)
             } compactTrailing: {
-                Text(context.state.step, format: .number).monospacedDigit().foregroundStyle(.secondary)
+                if context.state.step > 0, !context.state.phase.isResting {
+                    Text(context.state.step, format: .number).monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text(context.state.title).font(.caption2).foregroundStyle(.secondary).lineLimit(1).frame(maxWidth: 56)
+                }
             } minimal: {
                 PhaseIcon(phase: context.state.phase)
             }
@@ -71,6 +75,8 @@ private struct PhaseIcon: View {
     let phase: NabraActivityAttributes.ContentState.Phase
     var body: some View {
         switch phase {
+        case .standby: Image(systemName: "waveform").foregroundStyle(.secondary)
+        case .listening: Image(systemName: "waveform").foregroundStyle(.teal).symbolEffect(.variableColor.iterative)
         case .thinking: Image(systemName: "ellipsis").foregroundStyle(.teal)
         case .acting: Image(systemName: "hand.tap.fill").foregroundStyle(.teal)
         case .waiting, .approval: Image(systemName: "questionmark.circle.fill").foregroundStyle(.yellow)
@@ -82,5 +88,6 @@ private struct PhaseIcon: View {
 }
 
 extension NabraActivityAttributes.ContentState.Phase {
+    var isResting: Bool { self == .standby || self == .listening }
     var isOver: Bool { self == .done || self == .failed }
 }

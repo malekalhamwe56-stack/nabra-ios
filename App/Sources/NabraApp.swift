@@ -34,7 +34,7 @@ struct TalkIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        AppModel.shared.startListening()
+        AppModel.shared.summon()
         return .result()
     }
 }

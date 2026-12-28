@@ -27,10 +27,15 @@ final class AppModel {
     private(set) var lesson: SkillRecorder?
     private(set) var saved = Saved.load()
 
-    var language: AppLanguage { didSet { keep(language.rawValue, "language"); stopListening(); rebuild(); syncTasks() } }
+    var language: AppLanguage { didSet { keep(language.rawValue, "language"); stopListening(); rebuild(); syncTasks(); applyStandby() } }
     /// Nil picks the strongest one that is ready.
     var preferred: Brain? { didSet { keep(preferred?.rawValue, "brain"); rebuild() } }
     var mode: ControlMode { didSet { keep(mode.rawValue, "mode"); rebuild() } }
+    /// Answers to its name from anywhere, until Nabra is closed for good or the iPhone restarts.
+    var answersToName: Bool { didSet { keep(answersToName, "answersToName"); applyStandby() } }
+    private(set) var isLearningName = false
+    private(set) var nameNote = ""
+    var wake: WakeWord { gate.word }
     var speaks: Bool { didSet { keep(speaks, "speaks"); if !speaks { voice.silence() } } }
 
     /// Connecting to the phone's own services: only on a real iPhone.
@@ -49,12 +54,17 @@ final class AppModel {
     @ObservationIgnored private var engine: AgentEngine?
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var waitingToRun: String?
+    private var gate: WakeGate
+    @ObservationIgnored private var closing: Task<Void, Never>?
 
     private init() {
         let d = UserDefaults.standard
         language = d.string(forKey: "language").flatMap(AppLanguage.init)
             ?? (Locale.preferredLanguages.first?.hasPrefix("ar") == true ? .ar : .en)
         preferred = d.string(forKey: "brain").flatMap(Brain.init)
+        gate = WakeGate(word: d.data(forKey: "wake").flatMap { try? JSONDecoder().decode(WakeWord.self, from: $0) }
+            ?? WakeWord(name: Locale.preferredLanguages.first?.hasPrefix("ar") == true ? "نبرة" : "Nabra"))
+        answersToName = d.bool(forKey: "answersToName")
         speaks = d.object(forKey: "speaks") as? Bool ?? true
         mode = d.string(forKey: "mode").flatMap(ControlMode.init) ?? .phone
 
@@ -63,6 +73,8 @@ final class AppModel {
         voice.onUtterance = { [weak self] in self?.heard($0, maybeEcho: $1) }
         voice.onLevel = { [weak self] in self?.level = $0 }
         voice.onFailure = { [weak self] in self?.isListening = false; self?.add(.error, $0) }
+        voice.onQuiet = { [weak self] in self?.finishedTalking() }
+        voice.onStandby = { [weak self] in self?.earsChanged(open: $0) }
         StopBridge.stop = { [weak self] in self?.stop() }
         Scheduler.shared.onRun = { [weak self] id in self?.runTask(id) }
         AnswerBridge.answer = { [weak self] yes in
@@ -141,19 +153,27 @@ final class AppModel {
     func sceneChanged(isActive: Bool) {
         let usesGPU = ready.first?.usesGPU == true && mode == .web
         Task { await engine?.setPaused(!isActive && usesGPU) }
-        if isActive { Task { await refresh() } }
+        if isActive {
+            Task { await refresh() }
+            // Only an app in front may open the microphone or put something on the island.
+            if answersToName { applyStandby() }
+        }
     }
 
     // MARK: Talking
 
-    func toggleListening() { if isListening { stopListening() } else { startListening() } }
+    func toggleListening() {
+        if answersToName, isListening { return summon() }
+        if isListening { stopListening() } else { startListening() }
+    }
 
     func startListening() {
         guard !isListening else { return }
         isListening = true
         Task {
-            do { try await voice.start(language: language) } catch {
+            do { try await voice.start(language: language, standbyFor: answersToName ? wake.name : nil) } catch {
                 isListening = false
+                if answersToName { answersToName = false }
                 add(.error, "\(error)")
             }
         }
@@ -168,7 +188,17 @@ final class AppModel {
     private var isAwaitingApproval: Bool { if case .waitingForApproval = state { return true } else { return false } }
     private var isBusy: Bool { state != .idle }
 
+    private var isAsking: Bool {
+        switch state { case .waitingForAnswer, .waitingForApproval: return true; default: return false }
+    }
+
     private func heardPartial(_ text: String) {
+        if answersToName, !isLearningName {
+            // What the room talks about is neither shown nor kept.
+            let isCalled = wake.match(text) != nil
+            guard isCalled || isAsking || gate.isOpen(at: .now) else { return }
+            if isCalled, !isBusy { showListening() }
+        }
         partial = text
         // Two real words are enough to interrupt. One could be a cough or leftover echo.
         if voice.isSpeaking, !isAwaitingApproval, text.split(separator: " ").count >= 2 { voice.silence() }
@@ -182,9 +212,111 @@ final class AppModel {
 
     private func heard(_ text: String, maybeEcho: Bool) {
         partial = ""
+        if isLearningName { return learned(text) }
+        if answersToName {
+            switch gate.hear(text, at: .now, isAsking: isAsking, isBusy: isBusy) {
+            case .ignore: return
+            case .greet: return summon()
+            case .command(let command): return obey(command)
+            }
+        }
         // While the app reads an approval question aloud, its own echo must never count as "yes".
         if isAwaitingApproval, maybeEcho, VoiceCommand.parse(text) == .yes { return }
         send(text)
+    }
+
+    // MARK: Answering to a name
+
+    private func applyStandby() {
+        if answersToName {
+            // Opening Nabra in the middle of a task must not hide that task.
+            if !isBusy { live.rest(title: wake.name, status: t("عم اسمعك، ناديني", "Say my name"), labels: labels) }
+            // The microphone may be on for a normal conversation, which listens in another way.
+            if !isListening { startListening() } else if !isInStandby { stopListening(); startListening() }
+            isInStandby = true
+        } else {
+            live.stopResting()
+            gate.close()
+            if isInStandby { stopListening() }
+            isInStandby = false
+        }
+    }
+    @ObservationIgnored private var isInStandby = false
+
+    /// Called by name, by the microphone button or by the Action Button: answer and wait for the request.
+    func summon() {
+        guard answersToName else { return startListening() }
+        if !isListening { startListening() }
+        showListening()
+        voice.silence()
+        voice.speak([t("نعم؟", "Yes?"), t("تفضل.", "I'm listening."), t("أهلين، شو بدك؟", "Hi, what do you need?")].randomElement()!)
+        stayOpen(for: 12)
+    }
+
+    private func showListening() {
+        live.update(opens: true) { $0.phase = .listening; $0.title = wake.name; $0.status = t("عم اسمعك", "Listening"); $0.detail = ""; $0.step = 0 }
+    }
+
+    private func obey(_ command: String) {
+        // With the screen locked nobody can say who is talking, and other apps can't be operated anyway.
+        if mode == .phone, !isBusy, !UIApplication.shared.isProtectedDataAvailable, LocalRequest.parse(command) == nil {
+            voice.speak(t("افتح قفل الآيفون أول.", "Unlock your iPhone first."))
+            return stayOpen(for: 12)
+        }
+        gate.close()
+        send(command)
+    }
+
+    /// After an answer the next request needs no name.
+    private func finishedTalking() {
+        guard answersToName, !isBusy else { return }
+        stayOpen(for: 8)
+    }
+
+    private func stayOpen(for seconds: Double) {
+        gate.open(until: .now + seconds)
+        closing?.cancel()
+        closing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, self.answersToName, !self.isBusy, !self.gate.isOpen(at: .now) else { return }
+            self.live.rest(title: self.wake.name, status: self.t("عم اسمعك، ناديني", "Say my name"), labels: self.labels)
+        }
+    }
+
+    private func earsChanged(open: Bool) {
+        Scheduler.shared.warnDeaf(!open, title: wake.name, body: t("توقفت عن السماع بسبب مكالمة أو تطبيق تاني. اضغط لأرجع اسمعك.",
+                                                                   "I stopped listening because of a call or another app. Tap so I can hear you again."))
+        live.update { $0.status = open ? t("عم اسمعك، ناديني", "Say my name") : t("ما عم اسمع هلق", "Not listening right now") }
+    }
+
+    func rename(_ name: String) {
+        let new = WakeWord(name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard new.name != wake.name else { return }
+        guard new.isUsable else { return nameNote = t("اختار اسم من 3 حروف أو أكتر، ومو كلمة سلام.", "Choose a name of three letters or more that isn't a greeting.") }
+        nameNote = t("صار اسمي \(new.name).", "My name is \(new.name) now.")
+        setWake(new)
+    }
+
+    private func setWake(_ word: WakeWord) {
+        gate.word = word
+        keep(try? JSONEncoder().encode(word), "wake")
+        // The recognizer is told which name to expect.
+        if answersToName { stopListening(); applyStandby() }
+    }
+
+    func learnName() {
+        nameNote = t("قول اسمي هلق.", "Say my name now.")
+        isLearningName = true
+        startListening()
+    }
+
+    private func learned(_ heard: String) {
+        isLearningName = false
+        var word = wake
+        let isGood = word.learn(heard)
+        nameNote = isGood ? t("سمعتها «\(heard)» وحفظتها.", "I heard “\(heard)” and will remember it.") : t("سمعت «\(heard)». قول الاسم لحاله وجرّب مرة تانية.", "I heard “\(heard)”. Say only the name and try again.")
+        if isGood { setWake(word) }
+        if !answersToName { stopListening() }
     }
 
     func send(_ raw: String) {
@@ -410,7 +542,7 @@ final class AppModel {
 
     private func reply(_ text: String) {
         add(.agent, text)
-        if speaks, isListening { voice.speak(text) }
+        if speaks || answersToName, isListening { voice.speak(text) } else if answersToName, !isBusy { stayOpen(for: 8) }
     }
 
     private func add(_ kind: FeedItem.Kind, _ text: String) {

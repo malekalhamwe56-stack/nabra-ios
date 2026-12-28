@@ -13,6 +13,7 @@ final class Scheduler: NSObject, UNUserNotificationCenterDelegate {
 
     func sync(_ tasks: [ScheduledTask], language: AppLanguage) {
         let center = UNUserNotificationCenter.current()
+        // Awaiting the list would let two calls overlap, so the known kinds are simply replaced.
         center.removeAllPendingNotificationRequests()
         for task in tasks where task.isOn {
             for (i, when) in task.triggers.enumerated() {
@@ -26,6 +27,18 @@ final class Scheduler: NSObject, UNUserNotificationCenterDelegate {
                                                  trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: true)))
             }
         }
+    }
+
+    /// A call can end the listening for good without Nabra noticing, so the reminder is set before that and taken back afterwards.
+    func warnDeaf(_ isDeaf: Bool, title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["deaf"])
+        center.removeDeliveredNotifications(withIdentifiers: ["deaf"])
+        guard isDeaf else { return }
+        let c = UNMutableNotificationContent()
+        c.title = title
+        c.body = body
+        center.add(UNNotificationRequest(identifier: "deaf", content: c, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 90, repeats: false)))
     }
 
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

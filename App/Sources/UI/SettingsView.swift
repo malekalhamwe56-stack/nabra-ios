@@ -5,6 +5,7 @@ import Translation
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
     @State private var needsTranslation = false
     @State private var translation: TranslationSession.Configuration?
 
@@ -29,6 +30,25 @@ struct SettingsView: View {
                 } header: { Text(app.t("النموذج المجاني", "Free model")) } footer: {
                     Text(app.t("Qwen وApple Intelligence بيشتغلوا على جهازك. مع Apple Private Cloud بيروح نص الصفحة والطلب لسيرفرات آبل.",
                                "Qwen and Apple Intelligence run on your iPhone. With Apple Private Cloud, your request and the page text go to Apple's servers."))
+                }
+
+                Section {
+                    Toggle(app.t("رد لما ناديك باسمك", "Answer when I say your name"), isOn: $app.answersToName)
+                    HStack {
+                        TextField(app.t("الاسم", "Name"), text: $name)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { app.rename(name) }
+                        Button(app.t("حفظ", "Save")) { app.rename(name) }.disabled(name == app.wake.name || name.isEmpty)
+                    }
+                    Button { app.learnName() } label: {
+                        Label(app.isLearningName ? app.t("عم اسمع", "Listening") : app.t("علّمني كيف بتلفظه", "Teach me how you say it"), systemImage: "waveform")
+                    }
+                    .disabled(app.isLearningName)
+                    if !app.nameNote.isEmpty { Text(app.nameNote).font(.footnote).foregroundStyle(.secondary) }
+                } header: { Text(app.t("ناديني باسمي", "Call me by name")) } footer: {
+                    Text(app.t("بيسمع من أي تطبيق بدون ما تفتح شي. الميكروفون بيضل شغال (النقطة البرتقالية) وبيصرف بطارية. الكلام بيتحلل على جهازك، ويلي مو إلي ما بينحفظ. بعد إعادة تشغيل الآيفون أو إغلاق التطبيق كلياً، افتحه مرة.",
+                               "Works from any app without opening anything. The microphone stays on (orange dot) and uses battery. Speech is analysed on your iPhone, and what isn't meant for me is not kept. After a restart, or after closing the app completely, open it once."))
                 }
 
                 Section(app.t("اللغة والصوت", "Language and voice")) {
@@ -61,6 +81,7 @@ struct SettingsView: View {
                 try? await session.prepareTranslation()
                 await check()
             }
+            .onAppear { name = app.wake.name }
             .task(id: app.language) { await check() }
             .task {
                 while !Task.isCancelled {

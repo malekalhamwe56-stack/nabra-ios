@@ -4,13 +4,13 @@ import AppIntents
 /// What the Dynamic Island and Lock Screen show. Compiled into the app and the widget.
 struct NabraActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        enum Phase: String, Codable { case thinking, acting, waiting, approval, paused, done, failed }
+        enum Phase: String, Codable { case standby, listening, thinking, acting, waiting, approval, paused, done, failed }
         var phase: Phase
+        var title: String
         var status: String
         var detail: String
         var step: Int
     }
-    var goal: String
     struct Labels: Codable, Hashable { var stop, yes, no: String }
     var labels: Labels
 }

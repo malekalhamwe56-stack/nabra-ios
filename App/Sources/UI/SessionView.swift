@@ -55,7 +55,7 @@ struct SessionView: View {
 
     private var topBar: some View {
         HStack(spacing: 18) {
-            Text(app.t("نبرة", "Nabra")).font(.title2.bold())
+            Text(app.wake.name).font(.title2.bold()).lineLimit(1)
             Text(status).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             Button { app.newConversation() } label: { Image(systemName: "square.and.pencil") }
@@ -73,7 +73,7 @@ struct SessionView: View {
 
     private var status: String {
         switch app.state {
-        case .idle: return app.isListening ? app.t("عم اسمعك", "Listening") : app.t("جاهز", "Ready")
+        case .idle: return app.answersToName && app.isListening ? app.t("قول «\(app.wake.name)»", "Say “\(app.wake.name)”") : app.isListening ? app.t("عم اسمعك", "Listening") : app.t("جاهز", "Ready")
         case .thinking: return app.t("عم فكّر", "Thinking")
         case .acting: return app.t("عم نفّذ", "Working")
         case .paused: return app.t("متوقف مؤقتاً", "Paused")
