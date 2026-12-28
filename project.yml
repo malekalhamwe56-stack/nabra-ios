@@ -1,0 +1,79 @@
+name: Nabra
+options:
+  deploymentTarget: { iOS: "27.0" }
+  createIntermediateGroups: true
+packages:
+  NabraCore: { path: Core }
+  mlx-swift-lm: { url: https://github.com/ml-explore/mlx-swift-lm, exactVersion: 3.33.0 }
+  swift-huggingface: { url: https://github.com/huggingface/swift-huggingface, from: 0.9.0 }
+  swift-transformers: { url: https://github.com/huggingface/swift-transformers, from: 1.3.0 }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # The workflow passes the real values. Change the default for building on your own Mac.
+    APP_ID: com.malekalhamwe.nabra
+targets:
+  Nabra:
+    type: application
+    platform: iOS
+    sources: [App/Sources, Shared, { path: App/Assets.xcassets }, { path: App/Resources, buildPhase: resources }]
+    dependencies:
+      - package: NabraCore
+      - { package: mlx-swift-lm, product: MLXLLM }
+      - { package: mlx-swift-lm, product: MLXLMCommon }
+      - { package: mlx-swift-lm, product: MLXHuggingFace }
+      - { package: mlx-swift-lm, product: MLXFoundationModels }
+      - { package: swift-huggingface, product: HuggingFace }
+      - { package: swift-transformers, product: Tokenizers }
+      - target: NabraWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: App/$(ENTITLEMENTS_FILE)
+        ENTITLEMENTS_FILE: Nabra.entitlements
+      configs:
+        # Whole-phone control exists in Debug only.
+        Debug: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG PHONE_CONTROL $(EXTRA_FLAGS)" }
+        Release: { SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(EXTRA_FLAGS)" }
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Nabra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [en, ar]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [audio]
+        NSSupportsLiveActivities: true
+        ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        NSMicrophoneUsageDescription: To hear what you ask for. لأسمع طلباتك.
+        NSSpeechRecognitionUsageDescription: To turn your speech into text. لأحوّل كلامك لنص.
+        NSRemindersFullAccessUsageDescription: To add reminders you ask for. لأضيف التذكيرات يلي بتطلبها.
+        NSCalendarsWriteOnlyAccessUsageDescription: To add events you ask for. لأضيف المواعيد يلي بتطلبها.
+  NabraWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).widget
+        SKIP_INSTALL: "YES"
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Nabra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+schemes:
+  Nabra:
+    build: { targets: { Nabra: all } }
+    run: { config: Debug }
+    archive: { config: Release }
