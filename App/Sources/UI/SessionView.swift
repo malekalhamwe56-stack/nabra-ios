@@ -12,6 +12,8 @@ struct SessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
+            ModePicker()
+            if app.mode == .phone, app.phoneStatus != .ready || !app.pairing.isPaired { PhoneSetupCard() }
             if app.mode == .web {
                 AddressBar()
                 BrowserView(webView: app.web.webView)
@@ -104,6 +106,73 @@ struct SessionView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+}
+
+private struct ModePicker: View {
+    @Environment(AppModel.self) private var app
+    var body: some View {
+        @Bindable var app = app
+        Picker(app.t("شو بيتحكم", "Control"), selection: $app.mode) {
+            Text(app.t("كل الهاتف", "Whole phone")).tag(ControlMode.phone)
+            Text(app.t("المتصفح", "Browser")).tag(ControlMode.web)
+        }
+        .pickerStyle(.segmented)
+        .disabled(app.lesson != nil)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Walks through pairing and the first connection.
+struct PhoneSetupCard: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if app.pairing.isPaired { connect } else { pair }
+        }
+        .controlSize(.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 12)
+        .onChange(of: app.pairing.isPaired) { _, paired in if paired { app.connectPhone() } }
+    }
+
+    @ViewBuilder private var pair: some View {
+        Text(app.t("اقرن نبرة بالآيفون (مرة وحدة)", "Pair Nabra with this iPhone (once)")).font(.headline)
+        switch app.pairing.state {
+        case .waiting(let code, let isRetry):
+            if let code { Text(code).font(.system(.largeTitle, design: .monospaced)).textSelection(.enabled) }
+            Text(isRetry ? app.t("ما زبطت. اضغط Pair بالإعدادات مرة تانية.", "That didn't work. Tap Pair in Settings again.")
+                : app.t("روح عالإعدادات ← الخصوصية والأمان ← وضع المطوّر ← Pair with Nabra. الرمز بيوصلك بإشعار.",
+                        "Go to Settings → Privacy & Security → Developer Mode → Pair with Nabra. The code arrives as a notification."))
+                .foregroundStyle(.secondary)
+            Button(app.t("إلغاء", "Cancel")) { app.pairing.cancel() }.buttonStyle(.bordered).tint(.white)
+        case .idle, .failed:
+            if case .failed(let why) = app.pairing.state { Text(why).font(.footnote).foregroundStyle(.orange) }
+            Text(app.t("بعد الاقتران بيقدر نبرة يشوف ويضغط بكل تطبيقاتك وقت تطلب. لازم وضع المطوّر والواي فاي شغالين.",
+                       "After pairing, Nabra can see and touch all your apps when you ask. Developer Mode and Wi-Fi must be on."))
+                .foregroundStyle(.secondary)
+            Button(app.t("ابدأ الاقتران", "Start pairing")) { app.pairing.start(language: app.language) }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder private var connect: some View {
+        switch app.phoneStatus {
+        case .connecting:
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(app.t("عم وصّل. أول مرة بتاخد دقيقة وبتنزّل 20MB من ملفات آبل.", "Connecting. The first time takes a minute and downloads 20 MB of Apple's files."))
+            }
+        default:
+            if case .failed(let why) = app.phoneStatus { Text(why).font(.footnote).foregroundStyle(.orange) }
+            Text(app.t("مقترن. وصّل قبل ما تبلّش، ووافق على الـ VPN المحلي: ما بيطلع من جهازك، بس بيوقف أي VPN تاني.",
+                       "Paired. Connect before you start and allow the local VPN. It never leaves your iPhone, but it turns off any other VPN."))
+                .foregroundStyle(.secondary)
+            Button(app.t("وصّل", "Connect")) { app.connectPhone() }.buttonStyle(.borderedProminent)
+        }
     }
 }
 
@@ -210,7 +279,7 @@ private struct FeedView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if app.feed.isEmpty {
-                        Text(app.t("جرّب: «شو أهم الأخبار اليوم؟» أو «كل يوم 8 لخصلي الأخبار»",
+                        Text(app.mode == .phone ? app.t("جرّب: «افتح واتساب» أو «شو آخر إيميل وصلني؟»", "Try “Open WhatsApp” or “What’s my latest email?”") : app.t("جرّب: «شو أهم الأخبار اليوم؟» أو «كل يوم 8 لخصلي الأخبار»",
                                    "Try “What's in the news today?” or “Every day at 8 summarise the news”"))
                             .font(.callout).foregroundStyle(.secondary)
                     }

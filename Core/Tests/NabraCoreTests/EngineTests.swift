@@ -37,10 +37,10 @@ final class EngineTests: XCTestCase {
         ScreenElement(id: 5, role: .link, label: "Sport"),
     ]
 
-    private func engine(_ p: FakePlanner, _ d: FakeDriver) -> AgentEngine {
+    private func engine(_ p: FakePlanner, _ d: FakeDriver, _ mode: ControlMode = .web) -> AgentEngine {
         var l = AgentEngine.Limits()
         l.settleInterval = .milliseconds(1)
-        return AgentEngine(planner: p, driver: d, services: d, mode: .web, language: .en, limits: l)
+        return AgentEngine(planner: p, driver: d, services: d, mode: mode, language: .en, limits: l)
     }
 
     private func play(_ e: AgentEngine, react: @escaping @Sendable (AgentEvent) async -> Void = { _ in }) async -> [AgentEvent] {
@@ -153,6 +153,35 @@ final class EngineTests: XCTestCase {
         _ = await play(e)
         let done = await d.done
         XCTAssertEqual(done, ["Open duckduckgo.com", "Reminder: Milk"])
+    }
+
+    // MARK: Whole phone
+
+    func testOpeningAnAppNeedsNoModel() async {
+        let p = FakePlanner([]), d = FakeDriver(page), e = engine(p, d, .phone)
+        await e.submit("open WhatsApp")
+        let log = await play(e)
+        let done = await d.done, n = await p.steps.count
+        XCTAssertEqual(done, ["Open app whatsapp"])
+        XCTAssertEqual(n, 0)
+        XCTAssertTrue(log.contains(.say("Opened whatsapp.")))
+    }
+
+    func testApprovalOnALiveScreenFollowsTheButton() async {
+        for (label, expected) in [("Send", ["Tap: Send"]), ("Delete", [])] {
+            let button = { ScreenElement(id: 1, role: .button, label: $0) }
+            let p = FakePlanner([Decision(.tap, element: 1)]), d = FakeDriver([]), e = engine(p, d, .phone)
+            await d.show(ScreenFrame(address: "chat", elements: [button("Send"), ScreenElement(id: 2, role: .text, label: "typing")], isLive: true))
+            await e.submit("send it now please")
+            _ = await play(e) {
+                if case .state(.waitingForApproval) = $0 {
+                    await d.show(ScreenFrame(address: "chat", elements: [button(label)], isLive: true))
+                    await e.submit("yes")
+                }
+            }
+            let done = await d.done
+            XCTAssertEqual(done, expected, label)
+        }
     }
 
     // MARK: Taught tasks

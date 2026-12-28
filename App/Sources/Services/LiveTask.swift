@@ -5,13 +5,14 @@ import Foundation
 @MainActor
 final class LiveTask {
     typealias State = NabraActivityAttributes.ContentState
+    typealias Labels = NabraActivityAttributes.Labels
     private var activity: Activity<NabraActivityAttributes>?
     private var state = State(phase: .thinking, status: "", detail: "", step: 0)
 
-    func start(goal: String, status: String, stopLabel: String) {
+    func start(goal: String, status: String, labels: Labels) {
         guard activity == nil, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         state = State(phase: .thinking, status: status, detail: "", step: 0)
-        activity = try? Activity.request(attributes: NabraActivityAttributes(goal: String(goal.prefix(80)), stopLabel: stopLabel),
+        activity = try? Activity.request(attributes: NabraActivityAttributes(goal: String(goal.prefix(80)), labels: labels),
                                          content: ActivityContent(state: state, staleDate: nil))
     }
 

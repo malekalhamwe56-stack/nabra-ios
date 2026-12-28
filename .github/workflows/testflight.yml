@@ -30,6 +30,10 @@ jobs:
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
       - name: Core tests
         run: swift test --package-path Core
+      - name: Phone control library
+        run: |
+          rustup target add aarch64-apple-ios
+          cd Direct && cargo test --lib && IPHONEOS_DEPLOYMENT_TARGET=27.0 cargo build --release --lib --target aarch64-apple-ios
       - name: Generate project
         run: |
           brew install xcodegen && xcodegen generate

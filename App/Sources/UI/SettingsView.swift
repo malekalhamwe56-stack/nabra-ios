@@ -45,14 +45,14 @@ struct SettingsView: View {
                     }
                 }
 
-                #if PHONE_CONTROL
-                Section(app.t("التحكم", "Control")) {
-                    Picker(app.t("شو بيتحكم", "Surface"), selection: $app.mode) {
-                        Text(app.t("المتصفح", "Browser")).tag(ControlMode.web)
-                        Text(app.t("كل الهاتف", "Whole phone")).tag(ControlMode.phone)
+                if app.pairing.isPaired {
+                    Section {
+                        Button(app.t("إلغاء اقتران الهاتف", "Forget phone pairing"), role: .destructive) { app.forgetPhone() }
+                    } footer: {
+                        Text(app.t("ملف الاقتران بيعطي تحكم كامل بالهاتف. محفوظ بهالتطبيق بس، وما بيدخل بالنسخ الاحتياطي.",
+                                   "The pairing file gives full control of this iPhone. It stays in this app and is left out of backups."))
                     }
                 }
-                #endif
             }
             .navigationTitle(app.t("الإعدادات", "Settings"))
             .navigationBarTitleDisplayMode(.inline)

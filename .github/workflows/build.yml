@@ -10,27 +10,32 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Core tests
-        run: swift test --package-path Core
-      - name: Generate project
-        run: brew install xcodegen && xcodegen generate
-      - name: Metal compiler
-        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - uses: actions/cache@v4
         with:
           path: |
             dd
             sim
+            Direct/target
+            ~/.cargo
           key: dd-${{ github.sha }}
           restore-keys: dd-
-          save-always: true
+      - name: Core tests
+        run: swift test --package-path Core
+      - name: Phone control library
+        run: |
+          rustup target add aarch64-apple-ios
+          cd Direct && cargo test --lib && IPHONEOS_DEPLOYMENT_TARGET=27.0 cargo build --release --lib --target aarch64-apple-ios
+      - name: Generate project
+        run: brew install xcodegen && xcodegen generate
+      - name: Metal compiler
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Build
         run: |
           set -o pipefail
           xcodebuild build -project Nabra.xcodeproj -scheme Nabra -configuration Release -derivedDataPath dd \
             -destination 'generic/platform=iOS' -skipMacroValidation -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO 2>&1 | tee build.log | grep -E "error:|warning: .*App/|BUILD|fatal" | sort -u
-      - name: Build with Apple cloud and whole-phone control
+      - name: Build with Apple cloud
         run: |
           set -o pipefail
           xcodebuild build -project Nabra.xcodeproj -scheme Nabra -configuration Debug -derivedDataPath dd \

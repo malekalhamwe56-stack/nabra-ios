@@ -18,7 +18,7 @@ struct TaskActivity: Widget {
                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                if !context.state.phase.isOver { StopButton(label: context.attributes.stopLabel) }
+                if !context.state.phase.isOver { Buttons(phase: context.state.phase, labels: context.attributes.labels) }
             }
             .padding(16)
             .activityBackgroundTint(Color(red: 0.05, green: 0.06, blue: 0.09))
@@ -36,7 +36,7 @@ struct TaskActivity: Widget {
                         Text(context.state.detail.isEmpty ? context.state.status : context.state.detail)
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                         Spacer(minLength: 8)
-                        if !context.state.phase.isOver { StopButton(label: context.attributes.stopLabel) }
+                        if !context.state.phase.isOver { Buttons(phase: context.state.phase, labels: context.attributes.labels) }
                     }
                 }
             } compactLeading: {
@@ -50,12 +50,20 @@ struct TaskActivity: Widget {
     }
 }
 
-private struct StopButton: View {
-    let label: String
+private struct Buttons: View {
+    let phase: NabraActivityAttributes.ContentState.Phase
+    let labels: NabraActivityAttributes.Labels
     var body: some View {
-        Button(intent: StopTaskIntent()) { Label(label, systemImage: "stop.fill").labelStyle(.iconOnly) }
-            .tint(.red)
-            .buttonBorderShape(.circle)
+        HStack(spacing: 8) {
+            if phase == .approval {
+                Button(intent: AnswerIntent(approve: true)) { Label(labels.yes, systemImage: "checkmark") }.tint(.green)
+                Button(intent: AnswerIntent(approve: false)) { Label(labels.no, systemImage: "xmark") }.tint(.gray)
+            } else {
+                Button(intent: StopTaskIntent()) { Label(labels.stop, systemImage: "stop.fill") }.tint(.red)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.circle)
     }
 }
 
@@ -65,7 +73,7 @@ private struct PhaseIcon: View {
         switch phase {
         case .thinking: Image(systemName: "ellipsis").foregroundStyle(.teal)
         case .acting: Image(systemName: "hand.tap.fill").foregroundStyle(.teal)
-        case .waiting: Image(systemName: "questionmark.circle.fill").foregroundStyle(.yellow)
+        case .waiting, .approval: Image(systemName: "questionmark.circle.fill").foregroundStyle(.yellow)
         case .paused: Image(systemName: "pause.circle.fill").foregroundStyle(.yellow)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

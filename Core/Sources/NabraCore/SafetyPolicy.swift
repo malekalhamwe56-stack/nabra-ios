@@ -13,14 +13,14 @@ public struct SafetyPolicy: Sendable {
     public init(language: AppLanguage) { self.language = language }
 
     private static let payment: Set<String> = [
-        "pay", "payment", "checkout", "purchase", "buy", "transfer", "withdraw", "donate",
+        "pay", "payment", "checkout", "purchase", "buy", "transfer", "withdraw", "donate", "wallet",
         "ادفع", "دفع", "شراء", "اشتر", "اشتري", "تحويل", "حول", "سحب", "تبرع",
     ]
     private static let consequential: Set<String> = [
         "send", "post", "publish", "delete", "remove", "submit", "confirm", "accept", "agree", "share", "reply",
-        "order", "book", "subscribe", "unsubscribe", "erase", "reset", "install", "logout", "block", "call", "tweet",
+        "order", "book", "subscribe", "unsubscribe", "erase", "reset", "install", "logout", "block", "call", "tweet", "allow", "turn", "forget", "signout", "sign", "uninstall", "airdrop", "unlock",
         "ارسال", "ارسل", "نشر", "انشر", "حذف", "احذف", "ازاله", "تاكيد", "اكد", "قبول", "موافق", "اوافق", "مشاركه",
-        "شارك", "رد", "طلب", "اطلب", "حجز", "احجز", "اشتراك", "اشترك", "مسح", "تثبيت", "حظر", "اتصال", "اتصل",
+        "شارك", "رد", "طلب", "اطلب", "حجز", "احجز", "اشتراك", "اشترك", "مسح", "تثبيت", "حظر", "اتصال", "اتصل", "سماح", "اسمح", "خروج", "ايقاف", "نسيان", "ازل",
     ]
 
     public func review(_ action: AgentAction, goal: String) -> SafetyVerdict {

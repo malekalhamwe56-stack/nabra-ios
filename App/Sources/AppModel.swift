@@ -33,7 +33,16 @@ final class AppModel {
     var mode: ControlMode { didSet { keep(mode.rawValue, "mode"); rebuild() } }
     var speaks: Bool { didSet { keep(speaks, "speaks"); if !speaks { voice.silence() } } }
 
+    /// Connecting to the phone's own services: only on a real iPhone.
+    enum PhoneStatus: Equatable { case off, connecting, ready, failed(String) }
+    private(set) var phoneStatus = PhoneStatus.off
+    let pairing = PhonePairing()
     let web = WebDriver()
+    #if !targetEnvironment(simulator)
+    @ObservationIgnored private let phone = PhoneLink()
+    #endif
+    @ObservationIgnored private let awake = StayAwake()
+    @ObservationIgnored private var idleTimer: Task<Void, Never>?
     @ObservationIgnored private let voice = VoiceIO()
     @ObservationIgnored private let services = AppleServices()
     @ObservationIgnored private let live = LiveTask()
@@ -47,11 +56,7 @@ final class AppModel {
             ?? (Locale.preferredLanguages.first?.hasPrefix("ar") == true ? .ar : .en)
         preferred = d.string(forKey: "brain").flatMap(Brain.init)
         speaks = d.object(forKey: "speaks") as? Bool ?? true
-        #if PHONE_CONTROL
-        mode = d.string(forKey: "mode").flatMap(ControlMode.init) ?? .web
-        #else
-        mode = .web
-        #endif
+        mode = d.string(forKey: "mode").flatMap(ControlMode.init) ?? .phone
 
         voice.onPartial = { [weak self] in self?.heardPartial($0) }
         voice.onEarly = { [weak self] in self?.heardEarly($0) }
@@ -60,6 +65,10 @@ final class AppModel {
         voice.onFailure = { [weak self] in self?.isListening = false; self?.add(.error, $0) }
         StopBridge.stop = { [weak self] in self?.stop() }
         Scheduler.shared.onRun = { [weak self] id in self?.runTask(id) }
+        AnswerBridge.answer = { [weak self] yes in
+            guard let self, self.isAwaitingApproval else { return }
+            self.send(yes ? self.t("نعم", "Yes") : self.t("لا", "No"))
+        }
         LiveTask.clearLeftovers()
         Task { await refresh() }
     }
@@ -105,14 +114,18 @@ final class AppModel {
         Task { await old?.stop() }
         state = .idle
         engine = nil
-        guard !ready.isEmpty else { return }
-        let driver: any ScreenDriver
-        #if PHONE_CONTROL
-        driver = mode == .phone ? PhoneDriver() : web
-        #else
-        driver = web
+        // Opening apps and going home need no model, so whole-phone control starts without one.
+        guard !ready.isEmpty || mode == .phone else { return }
+        var driver: any ScreenDriver = web
+        var planner = BrainPlanner(brains: ready)
+        #if !targetEnvironment(simulator)
+        if mode == .phone {
+            let phoneDriver = PhoneDriver(link: phone)
+            driver = phoneDriver
+            planner.inForeground = { try await phoneDriver.inForeground($0) }
+        }
         #endif
-        let engine = AgentEngine(planner: BrainPlanner(brains: ready), driver: driver, services: services, mode: mode, language: language)
+        let engine = AgentEngine(planner: planner, driver: driver, services: services, mode: mode, language: language)
         self.engine = engine
         listener = Task { [weak self] in
             for await event in engine.events {
@@ -126,7 +139,7 @@ final class AppModel {
 
     /// The GPU is off limits in the background, so a downloaded model waits until the app is back.
     func sceneChanged(isActive: Bool) {
-        let usesGPU = ready.first?.usesGPU == true
+        let usesGPU = ready.first?.usesGPU == true && mode == .web
         Task { await engine?.setPaused(!isActive && usesGPU) }
         if isActive { Task { await refresh() } }
     }
@@ -163,7 +176,7 @@ final class AppModel {
 
     private func heardEarly(_ text: String) {
         // Guessing costs nothing on the phone. The cloud allowance is limited, so it isn't spent on guesses.
-        guard !isBusy, ready.first != .appleCloud, !voice.isSpeaking, LocalRequest.parse(text) == nil, skill(named: text) == nil else { return }
+        guard !isBusy, mode == .web, ready.first != .appleCloud, !voice.isSpeaking, LocalRequest.parse(text) == nil, skill(named: text) == nil else { return }
         Task { await engine?.anticipate(text) }
     }
 
@@ -188,7 +201,14 @@ final class AppModel {
             return add(.error, t("نزّل النموذج المجاني من الإعدادات أول مرة.", "Download the free model in Settings first."))
         }
         let isNew = !isBusy && VoiceCommand.parse(text) != .stop
-        if isNew { live.start(goal: text, status: t("عم فكّر", "Thinking"), stopLabel: t("وقف", "Stop")) }
+        if isNew, mode == .phone {
+            guard pairing.isPaired else { return add(.error, t("اقرن نبرة بالآيفون أول مرة من البطاقة فوق.", "Pair Nabra with your iPhone first, using the card above.")) }
+            idleTimer?.cancel()
+            // The work happens in other apps, so the ears have to be open before Nabra leaves the front.
+            awake.start()
+            startListening()
+        }
+        if isNew { live.start(goal: text, status: t("عم فكّر", "Thinking"), labels: labels) }
         let facts = saved.memory.relevant(to: text)
         Task {
             if isNew { await engine.setMemory(facts) }
@@ -253,6 +273,62 @@ final class AppModel {
         if engine == nil { waitingToRun = task.instruction } else { send(task.instruction) }
     }
 
+    // MARK: Whole phone
+
+    /// Connects with Nabra in front, because the first time iOS asks to allow the local VPN.
+    func connectPhone() {
+        #if !targetEnvironment(simulator)
+        guard phoneStatus != .connecting else { return }
+        phoneStatus = .connecting
+        Task {
+            do {
+                try await phone.connect()
+                _ = try await phone.apps()
+                phoneStatus = .ready
+            } catch {
+                phone.disconnect()
+                phoneStatus = .failed(explain("\(error)"))
+            }
+        }
+        #endif
+    }
+
+    func forgetPhone() {
+        #if !targetEnvironment(simulator)
+        phone.disconnect()
+        #endif
+        phoneStatus = .off
+        pairing.forget()
+    }
+
+    /// The local VPN blocks any other VPN, so it doesn't stay on for longer than it is useful.
+    private func sleepLater() {
+        guard mode == .phone else { return }
+        idleTimer?.cancel()
+        idleTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(300))
+            guard !Task.isCancelled, let self, !self.isBusy else { return }
+            #if !targetEnvironment(simulator)
+            self.phone.disconnect()
+            #endif
+            self.phoneStatus = .off
+        }
+    }
+
+    private func explain(_ raw: String) -> String {
+        if raw.contains("pair verify") || raw.contains("pairing file") || raw.contains("not paired") {
+            return t("الاقتران ما عاد شغال. اقرن نبرة من جديد من الإعدادات.", "The pairing no longer works. Pair Nabra again in Settings.")
+        }
+        if raw.contains("disk image") || raw.contains("image mounter") {
+            return t("الآيفون ما قبل ملفات المطوّر من آبل. تأكد من الإنترنت وجرّب مرة تانية. التفاصيل: ", "The iPhone didn't load Apple's developer files. Check the internet and try again. Details: ") + raw.prefix(160)
+        }
+        if raw.contains("VPN") { return t("لازم توافق على الـ VPN المحلي ليقدر نبرة يوصل للهاتف.", "Allow the local VPN so Nabra can reach the phone.") }
+        if raw.contains("pairing service") || raw.contains("timed out") || raw.contains("rsd") || raw.contains("tunnel") {
+            return t("ما قدرت أوصل لخدمات الهاتف. تأكد إنو وضع المطوّر والواي فاي شغالين. التفاصيل: ", "I couldn't reach the phone's services. Check that Developer Mode and Wi-Fi are on. Details: ") + raw.prefix(160)
+        }
+        return raw
+    }
+
     // MARK: Teaching
 
     func startLesson() {
@@ -292,8 +368,10 @@ final class AppModel {
     private func skill(named text: String) -> TaughtSkill? { saved.skills.first { $0.matches(text) } }
 
     func run(_ skill: TaughtSkill) {
+        // Tasks are taught in the browser, so they are repeated there.
+        if mode != .web { mode = .web }
         guard let engine else { return add(.error, t("نزّل النموذج المجاني من الإعدادات أول مرة.", "Download the free model in Settings first.")) }
-        live.start(goal: skill.name, status: t("عم نفّذ", "Working"), stopLabel: t("وقف", "Stop"))
+        live.start(goal: skill.name, status: t("عم نفّذ", "Working"), labels: labels)
         Task { await engine.run(skill) }
     }
 
@@ -304,11 +382,14 @@ final class AppModel {
         case .state(let s):
             state = s
             switch s {
-            case .idle: break
+            case .idle:
+                awake.stop()
+                sleepLater()
             case .thinking: live.update { $0.phase = .thinking; $0.status = t("عم فكّر", "Thinking") }
             case .acting: live.update { $0.phase = .acting; $0.status = t("عم نفّذ", "Working") }
             case .paused: live.update { $0.phase = .paused; $0.detail = t("ارجع للتطبيق لأكمل", "Open the app to continue") }
-            case .waitingForAnswer(let q), .waitingForApproval(let q): live.update { $0.phase = .waiting; $0.detail = q }
+            case .waitingForAnswer(let q): live.update { $0.phase = .waiting; $0.detail = q }
+            case .waitingForApproval(let q): live.update { $0.phase = .approval; $0.detail = q }
             }
         case .say(let text):
             reply(text)
@@ -317,12 +398,15 @@ final class AppModel {
         case .action(let text, let step):
             add(.action, text)
             live.update { $0.detail = text; $0.step = step }
-        case .failed(let text):
+        case .failed(let raw):
+            let text = explain(raw)
             add(.error, text)
             live.end(.failed, text)
         case .latency(let ms): latency = ms
         }
     }
+
+    private var labels: LiveTask.Labels { .init(stop: t("وقف", "Stop"), yes: t("موافق", "Go ahead"), no: t("لا", "No")) }
 
     private func reply(_ text: String) {
         add(.agent, text)

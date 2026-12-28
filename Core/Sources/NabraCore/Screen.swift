@@ -2,9 +2,9 @@ import Foundation
 
 /// Where the agent's hands are.
 public enum ControlMode: String, Codable, CaseIterable, Sendable {
-    /// The browser inside the app. Works in TestFlight and the App Store.
+    /// The browser inside the app.
     case web
-    /// The whole phone, through WebDriverAgent. Developer builds only.
+    /// Every app, through the iPhone's own developer services.
     case phone
 }
 
@@ -42,8 +42,11 @@ public struct ScreenFrame: Equatable, Sendable {
     public let title: String
     public let elements: [ScreenElement]
     public let text: String
+    /// Apps change by themselves all the time: clocks, badges, typing signs. Then "the same screen" means mostly the same.
+    public let isLive: Bool
 
-    public init(address: String = "", title: String = "", elements: [ScreenElement], text: String = "") {
+    public init(address: String = "", title: String = "", elements: [ScreenElement], text: String = "", isLive: Bool = false) {
+        self.isLive = isLive
         self.address = address; self.title = title; self.elements = elements; self.text = text
     }
 
@@ -51,8 +54,22 @@ public struct ScreenFrame: Equatable, Sendable {
 
     /// Same controls in the same order. Ignores numbering, so a moving clock or an advert doesn't count as a new screen.
     public func looksLike(_ other: ScreenFrame) -> Bool {
-        address == other.address && elements.count == other.elements.count
+        if isLive {
+            guard address == other.address else { return false }
+            let a = Set(elements.map { $0.role.rawValue + $0.label }), b = Set(other.elements.map { $0.role.rawValue + $0.label })
+            return a == b || Double(a.intersection(b).count) >= 0.9 * Double(a.union(b).count)
+        }
+        return address == other.address && elements.count == other.elements.count
             && zip(elements, other.elements).allSatisfy { $0.role == $1.role && $0.label == $1.label && $0.value == $1.value }
+    }
+}
+
+extension ScreenFrame {
+    /// The control a decision was made about, as it is now. Nil when it is gone, renamed, or somewhere else.
+    public func same(_ e: ScreenElement) -> ScreenElement? {
+        func distance(_ o: ScreenElement) -> Double { abs(o.center.x - e.center.x) + abs(o.center.y - e.center.y) }
+        let found = elements.filter { $0.role == e.role && $0.label == e.label }.min { distance($0) < distance($1) }
+        return found.flatMap { distance($0) < 0.12 ? $0 : nil }
     }
 }
 

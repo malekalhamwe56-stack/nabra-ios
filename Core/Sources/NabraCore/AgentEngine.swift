@@ -161,6 +161,11 @@ public actor AgentEngine {
                     // A correction in the middle of a task adds to the goal instead of replacing it.
                     goal = goal.isEmpty ? said : "\(goal). User then said: \(said)"
                     note("User: \(said)")
+                    if skill == nil, mode == .phone, step == 0, let done = try await quick(said, id) {
+                        note("You said: \(done)")
+                        emit.yield(.say(done))
+                        return finish(id)
+                    }
                     if let skill, step == 0 {
                         step = try await replay(skill, id)
                         hint = skill.hint
@@ -277,6 +282,25 @@ public actor AgentEngine {
         emit.yield(.latency(Int(d.seconds * 1000 + d.attoseconds / 1_000_000_000_000_000)))
     }
 
+    /// "Open WhatsApp" needs no thinking. Nil hands the request to the model.
+    private func quick(_ said: String, _ id: Int) async throws -> String? {
+        guard let command = QuickCommand.parse(said) else { return nil }
+        let action: AgentAction
+        switch command {
+        case .open(let name): action = .openApp(name)
+        case .home: action = .home
+        case .back: action = .back
+        case .scroll(let down): action = .scroll(down: down)
+        }
+        set(.acting)
+        let problem = try await driver.perform(action)
+        try check(id)
+        guard problem == nil else { return nil }
+        emit.yield(.action(action.summary(language), step: 1))
+        if case .open(let name) = command { return language.pick("فتحت \(name).", "Opened \(name).") }
+        return language.pick("تم.", "Done.")
+    }
+
     // MARK: Taught tasks
 
     /// Returns how many steps were repeated. Stops quietly at the first one that no longer fits.
@@ -338,8 +362,8 @@ public actor AgentEngine {
             c.queryItems = [URLQueryItem(name: "q", value: try text())]
             return .open(c.url!)
         case .open:
-            if mode == .phone { return .openApp(try text()) }
             let t = try text()
+            if mode == .phone, Self.webURL(t) == nil { return .openApp(t) }
             guard let u = Self.webURL(t) ?? Self.webURL("https://" + t) else { throw ActionError("Not an https address") }
             return .open(u)
         case .reminder:
@@ -378,13 +402,22 @@ public actor AgentEngine {
             if !frame.elements.isEmpty {
                 let current = try await driver.observe()
                 try check(id)
-                guard current.looksLike(frame) else { throw ActionError("The screen changed while waiting for approval. Look again.") }
+                guard Self.stillFits(action, frame, current) else { throw ActionError("The screen changed while waiting for approval. Look again.") }
             }
         }
         try check(id)
         emit.yield(.action(action.summary(language), step: step))
         if case .wait = action { try await Task.sleep(for: .seconds(1)); return nil }
         return action.touchesScreen ? try await driver.perform(action) : try await services.perform(action)
+    }
+
+    private static func stillFits(_ action: AgentAction, _ seen: ScreenFrame, _ now: ScreenFrame) -> Bool {
+        guard seen.isLive else { return now.looksLike(seen) }
+        guard now.address == seen.address else { return false }
+        switch action {
+        case .tap(let e), .type(let e, _, _): return now.same(e) != nil
+        default: return true
+        }
     }
 
     private func ask(_ question: String, _ s: AgentState, _ id: Int) async throws -> String {

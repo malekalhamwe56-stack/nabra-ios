@@ -116,6 +116,38 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(s.matches("شو جدول الباص بكرا"))
     }
 
+    // MARK: Whole phone
+
+    func testAppsByName() {
+        let c = AppCatalog([InstalledApp(id: "net.whatsapp.WhatsApp", name: "WhatsApp"), InstalledApp(id: "nl.ns", name: "NS Reisplanner"), InstalledApp(id: "a.b", name: "بنكي")])
+        for s in ["واتساب", "الواتس اب", "تطبيق واتساب", "WhatsApp"] { XCTAssertEqual(c.find(s)?.id, "net.whatsapp.WhatsApp", s) }
+        XCTAssertEqual(c.find("الإعدادات")?.id, "com.apple.Preferences")
+        XCTAssertEqual(c.find("NS")?.id, "nl.ns")
+        XCTAssertEqual(c.find("بنكي")?.id, "a.b")
+        XCTAssertNil(c.find("شي مو موجود"))
+    }
+
+    func testQuickCommands() {
+        XCTAssertEqual(QuickCommand.parse("افتح الواتساب"), .open("واتساب"))
+        XCTAssertEqual(QuickCommand.parse("Open Google Maps"), .open("google maps"))
+        XCTAssertEqual(QuickCommand.parse("ارجع"), .back)
+        XCTAssertEqual(QuickCommand.parse("انزل لتحت"), .scroll(down: true))
+        XCTAssertEqual(QuickCommand.parse("الشاشة الرئيسية"), .home)
+        for s in ["افتح واتساب وابعت لأحمد", "افتح واتساب واكتب مرحبا", "open mail and reply", "شو أخبار اليوم", "افتح"] { XCTAssertNil(QuickCommand.parse(s), s) }
+    }
+
+    func testLiveScreens() {
+        func at(_ y: Double, _ l: String) -> ScreenElement { ScreenElement(id: 1, role: .button, label: l, center: UnitPoint2D(x: 0.5, y: y)) }
+        let many = (0..<30).map { at(Double($0) / 30, "b\($0)") }
+        let a = ScreenFrame(address: "x", elements: many + [at(0, "10:31")], isLive: true)
+        XCTAssertTrue(a.looksLike(ScreenFrame(address: "x", elements: many + [at(0, "10:32")], isLive: true)))
+        XCTAssertFalse(a.looksLike(ScreenFrame(address: "y", elements: a.elements, isLive: true)))
+        XCTAssertFalse(a.looksLike(ScreenFrame(address: "x", elements: Array(many.prefix(5)), isLive: true)))
+        XCTAssertNotNil(a.same(at(0.05, "b0")))
+        XCTAssertNil(a.same(at(0.9, "b0")))
+        XCTAssertNil(a.same(at(0, "Send")))
+    }
+
     // MARK: Prompt
 
     func testPromptFitsBudgetAndKeepsWhatMatters() {

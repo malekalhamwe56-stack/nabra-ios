@@ -1,17 +1,21 @@
 import Foundation
+import FoundationModels
 import NabraCore
 import Translation
 
 /// Tries the chosen brain, then the next ready one if it fails, for example when the daily allowance runs out.
 struct BrainPlanner: Planner {
+    typealias Think = @Sendable () async throws -> Decision
     let brains: [Brain]
+    /// Runs the thinking with Nabra in front, then goes back to the app that was there. Nil in the browser, where Nabra is always in front.
+    var inForeground: (@Sendable (@escaping Think) async throws -> Decision)?
 
     func decide(_ step: StepContext) async throws -> Decision {
         var last: Error = ActionError(step.language.pick("ما في نموذج جاهز. نزّل واحد من الإعدادات.", "No model is ready. Download one in Settings."))
         for brain in brains {
             do {
-                guard brain.needsEnglish, step.language == .ar else { return try await brain.think(step) }
-                let decision = try await brain.think(ArabicBridge.toEnglish(step))
+                guard brain.needsEnglish, step.language == .ar else { return try await think(brain, step) }
+                let decision = try await think(brain, ArabicBridge.toEnglish(step))
                 return try await ArabicBridge.toArabic(decision)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
@@ -19,6 +23,16 @@ struct BrainPlanner: Planner {
             }
         }
         throw last
+    }
+
+    private func think(_ brain: Brain, _ step: StepContext) async throws -> Decision {
+        guard let inForeground else { return try await brain.think(step) }
+        // iPhones never let an app use the GPU in the background.
+        if brain.usesGPU { return try await inForeground { try await brain.think(step) } }
+        do { return try await brain.think(step) } catch LanguageModelError.rateLimited {
+            // Apple's model has a small allowance in the background and none in front.
+            return try await inForeground { try await brain.think(step) }
+        }
     }
 }
 
