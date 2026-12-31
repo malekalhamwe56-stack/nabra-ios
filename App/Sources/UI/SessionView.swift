@@ -55,7 +55,7 @@ struct SessionView: View {
 
     private var topBar: some View {
         HStack(spacing: 18) {
-            Text(app.wake.name).font(.title2.bold()).lineLimit(1)
+            Text(app.wake.shortName).font(.title2.bold()).lineLimit(1)
             Text(status).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
             Button { app.newConversation() } label: { Image(systemName: "square.and.pencil") }

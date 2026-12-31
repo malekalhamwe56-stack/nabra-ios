@@ -494,6 +494,9 @@ final class AppModel {
         if raw.contains("pair verify") || raw.contains("pairing file") || raw.contains("not paired") {
             return t("الاقتران ما عاد شغال. اقرن نبرة من جديد من الإعدادات. التفاصيل: ", "The pairing no longer works. Pair Nabra again in Settings. Details: ") + raw.prefix(160)
         }
+        if raw.contains("screen reader") || raw.hasPrefix("page:") {
+            return t("قارئ الشاشة بالآيفون ما عم يرد. جرّب مرة تانية، وإذا ضل هيك أعد تشغيل الهاتف. التفاصيل: ", "The iPhone's screen reader isn't answering. Try again, and restart the iPhone if it keeps happening. Details: ") + raw.prefix(160)
+        }
         if raw.contains("disk image") || raw.contains("image mounter") {
             return t("الآيفون ما قبل ملفات المطوّر من آبل. تأكد من الإنترنت وجرّب مرة تانية. التفاصيل: ", "The iPhone didn't load Apple's developer files. Check the internet and try again. Details: ") + raw.prefix(160)
         }

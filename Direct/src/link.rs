@@ -25,6 +25,8 @@ use tokio::{net::TcpStream, sync::Notify, time::Instant};
 pub const RP_PORT: u16 = 49152;
 /// Name the pairing was made under.
 pub const RP_HOST: &str = "skydive";
+/// How long an app that has left the front gets to fall asleep before the screen is read.
+const LEAVING: Duration = Duration::from_millis(600);
 /// How long the phone's services get to answer, apart from loading the disk image.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -176,6 +178,8 @@ pub struct Link {
     clipboard: Option<PasteboardServiceClient<Box<dyn ReadWrite>>>,
     /// Opened the first time the page is read.
     eyes: Option<crate::screen::Eyes>,
+    /// When another app was last brought to the front.
+    left_at: Option<Instant>,
     pub dead: Arc<Dead>,
 }
 
@@ -199,7 +203,7 @@ impl Link {
             .map_err(late)?
             .map_err(|e| format!("input service: {e:?}"))?;
         let dead = Arc::new(Dead::default());
-        Ok(Self { tunnel, input, down: false, sent: 0, screen: None, clipboard: None, eyes: None, dead })
+        Ok(Self { tunnel, input, down: false, sent: 0, screen: None, clipboard: None, eyes: None, left_at: None, dead })
     }
 
     /// The screen as a PNG, the only format the service gives.
@@ -292,6 +296,7 @@ impl Link {
             self.input.send_button(page.into(), usage.into(), ButtonState::Up).await.map_err(|e| self.lost(format!("button: {e:?}")))?;
             self.sent += 1;
         }
+        self.left_at = Some(Instant::now());
         Ok(())
     }
 
@@ -319,9 +324,13 @@ impl Link {
 
     /// What is in front, as JSON. A reader that got stuck is ended and opened again once.
     pub async fn read_page(&mut self) -> Result<String, String> {
+        // An app asked while iOS puts it to sleep never answers, and the reader waits for it for good.
+        if let Some(at) = self.left_at.take() {
+            tokio::time::sleep_until(at + LEAVING).await;
+        }
         for last_try in [false, true] {
             if self.eyes.is_none() {
-                self.eyes = Some(crate::screen::Eyes::open(&mut self.tunnel).await?);
+                self.eyes = Some(crate::screen::Eyes::open(&mut self.tunnel, last_try).await?);
             }
             let Some(eyes) = self.eyes.as_mut() else { continue };
             match eyes.read().await {
@@ -342,6 +351,7 @@ impl Link {
 
     pub async fn launch(&mut self, bundle: &str, link: Option<&str>) -> Result<(), String> {
         crate::screen::launch(&mut self.tunnel, bundle, link).await?;
+        self.left_at = Some(Instant::now());
         self.sent += 1;
         Ok(())
     }

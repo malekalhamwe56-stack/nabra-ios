@@ -23,7 +23,7 @@ const HOST_VERSION: i64 = 7;
 /// Answers take 5 to 60 ms over a cable. An app that is just loading a page full of pictures needs seconds, and giving
 /// up too early is worse than waiting: the phone's service can get stuck when a client leaves in the middle of that.
 const PATIENCE: Duration = Duration::from_secs(10);
-const TIME_TO_GREET: Duration = Duration::from_secs(3);
+const TIME_TO_GREET: Duration = Duration::from_secs(4);
 /// What a message is about that carries a tree of the whole screen, which iOS builds and sends without being asked.
 const TREE: i64 = 11;
 

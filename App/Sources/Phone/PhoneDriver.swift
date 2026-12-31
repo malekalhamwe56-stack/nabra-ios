@@ -15,6 +15,11 @@ actor PhoneDriver: ScreenDriver {
 
     func observe() async throws -> ScreenFrame {
         try await link.connect()
+        // Nabra leaves before the first look: the screen reader waits for whatever is in front, and Nabra may be busy.
+        if await Self.isActive() {
+            try await link.home()
+            for _ in 0..<20 where await Self.isActive() { try await Task.sleep(for: .milliseconds(100)) }
+        }
         try? await link.stayAwake()
         var page = try await link.page()
         if page.app == me {

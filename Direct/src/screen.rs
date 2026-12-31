@@ -45,15 +45,38 @@ pub struct Eyes {
     last: Skeleton,
 }
 
-impl Eyes {
-    pub async fn open(tunnel: &mut Tunnel) -> Result<Self, String> {
-        let mut result = Self::greet(tunnel).await;
-        if matches!(result, Err(AxError::Stuck)) {
-            end_reader(tunnel).await?;
-            tokio::time::sleep(Duration::from_millis(600)).await;
-            result = Self::greet(tunnel).await;
+/// iOS starts the next reader only ten seconds after it started the last one, however early that one was ended
+/// (Freefall, research_notes/2026-12-25-too-fast.md). Giving up sooner looks like a reader that is stuck for good.
+const NEXT_READER: Duration = Duration::from_secs(16);
+const BETWEEN_GREETINGS: Duration = Duration::from_millis(500);
+
+/// Asks until there is an answer or `patience` is over.
+async fn until<T>(patience: Duration, mut ask: impl AsyncFnMut() -> Result<T, AxError>) -> Result<T, AxError> {
+    let by = tokio::time::Instant::now() + patience;
+    loop {
+        match ask().await {
+            Err(_) if tokio::time::Instant::now() < by => tokio::time::sleep(BETWEEN_GREETINGS).await,
+            answer => return answer,
         }
-        result.map_err(|e| format!("screen reader: {e}"))
+    }
+}
+
+impl Eyes {
+    /// `was_ended` when the last reader has just been ended: ending a young one again only takes longer.
+    pub async fn open(tunnel: &mut Tunnel, was_ended: bool) -> Result<Self, String> {
+        if !was_ended {
+            // It is also silent while the app in front is busy, as one that is just starting, so it gets a second chance.
+            let mut result = Self::greet(tunnel).await;
+            if matches!(result, Err(AxError::Stuck)) {
+                result = Self::greet(tunnel).await;
+            }
+            match result {
+                Err(AxError::Stuck | AxError::Closed | AxError::Io(_)) => end_reader(tunnel).await?,
+                other => return other.map_err(|e| format!("screen reader: {e}")),
+            }
+        }
+        let tunnel = &*tunnel;
+        until(NEXT_READER, async || Self::greet(tunnel).await).await.map_err(|e| format!("screen reader: {e}"))
     }
 
     async fn greet(tunnel: &Tunnel) -> Result<Self, AxError> {
@@ -224,6 +247,14 @@ mod tests {
 
     fn element(id: u64, kind: i64, label: &str, y: f64) -> Element {
         Element { kind, label: label.into(), frame: Rect { x: 0.0, y, width: 400.0, height: 40.0 }, ..blank(ObjectRef { pid: 1, id, is_app: id == 0 }) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_reader_that_ios_starts_late() {
+        let start = tokio::time::Instant::now();
+        let ready = async || if start.elapsed() < Duration::from_secs(10) { Err(AxError::Stuck) } else { Ok(()) };
+        assert!(until(NEXT_READER, ready).await.is_ok());
+        assert!(until(Duration::from_secs(2), async || Err::<(), _>(AxError::Stuck)).await.is_err());
     }
 
     #[test]

@@ -32,6 +32,23 @@ final class WakeTests: XCTestCase {
         XCTAssertFalse(w.learn("هاي جملة طويلة ما إلها علاقة"))
     }
 
+    func testAGreetingInTheNameAndAMisheardName() {
+        let w = WakeWord(name: "مرحبا روي")
+        XCTAssertEqual(w.shortName, "روي")
+        XCTAssertEqual(w.match("روي افتح واتساب"), "افتح واتساب")
+        XCTAssertEqual(w.match("مرحبا روي"), "")
+        XCTAssertEqual(WakeWord(name: "أبو العبد").shortName, "أبو العبد")
+        var g = WakeGate(word: w)
+        let now = Date(timeIntervalSince1970: 1000)
+        func hear(_ t: String) -> WakeGate.Outcome { g.hear(t, at: now, isAsking: false, isBusy: false) }
+        XCTAssertEqual(hear("مرحبا رأ"), .greet)
+        for t in ["مرحبا سامر", "يا رب", "مرحبا", "مرحبا رأ كيفك"] { XCTAssertEqual(hear(t), .ignore, t) }
+        g.open(until: now + 8)
+        XCTAssertEqual(hear("مرحبا"), .greet)
+        XCTAssertEqual(hear("افتح يوتيوب"), .command("افتح يوتيوب"))
+        XCTAssertEqual(g.hear("مرحبا رأ", at: now, isAsking: false, isBusy: true), .ignore)
+    }
+
     func testGate() {
         var g = WakeGate(word: WakeWord(name: "نبرة"))
         let now = Date(timeIntervalSince1970: 1000)

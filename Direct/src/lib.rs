@@ -90,7 +90,12 @@ impl SdSession {
     fn call(&self, job: Job) -> Result<(), Failed> {
         let tx = self.tx.as_ref().ok_or("closed")?;
         // Connecting may load the disk image, which takes longer than any other request.
-        let limit = if matches!(job, Job::Connect) { link::OPEN_TIMEOUT * 2 + link::ONLINE_TIMEOUT + ddi::LOAD_TIMEOUT + Duration::from_secs(5) } else { CALL_TIMEOUT };
+        let limit = match job {
+            Job::Connect => link::OPEN_TIMEOUT * 2 + link::ONLINE_TIMEOUT + ddi::LOAD_TIMEOUT + Duration::from_secs(5),
+            // The screen reader may have to be started anew, which iOS puts off for ten seconds.
+            Job::Read(_) => CALL_TIMEOUT * 2,
+            _ => CALL_TIMEOUT,
+        };
         let (reply, answer) = oneshot::channel();
         tx.send(Request { job, reply }).map_err(|_| "closed")?;
         self.rt.block_on(async {

@@ -146,7 +146,7 @@ final class VoiceIO: NSObject {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-        if isStandby { request.contextualStrings = [name] }
+        if isStandby { request.contextualStrings = WakeWord(name: name).spoken }
         feed.request = request
         task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
