@@ -448,8 +448,14 @@ final class AppModel {
     }
 
     private func explain(_ raw: String) -> String {
+        if raw.contains("no wifi") {
+            return t("الاقتران تمام، بس الآيفون مو متصل بواي فاي. اتصل بشبكة واي فاي واضغط وصّل.", "Pairing is fine, but this iPhone isn't on Wi-Fi. Join a Wi-Fi network, then tap Connect.")
+        }
+        if raw.contains("service closed") {
+            return t("الاقتران تمام، بس خدمة المطوّر بالآيفون مسكّرة. أعد تشغيل الهاتف، افتح نبرة واضغط وصّل. التفاصيل: ", "Pairing is fine, but the iPhone's developer service is closed. Restart the iPhone, open Nabra and tap Connect. Details: ") + raw.prefix(160)
+        }
         if raw.contains("pair verify") || raw.contains("pairing file") || raw.contains("not paired") {
-            return t("الاقتران ما عاد شغال. اقرن نبرة من جديد من الإعدادات.", "The pairing no longer works. Pair Nabra again in Settings.")
+            return t("الاقتران ما عاد شغال. اقرن نبرة من جديد من الإعدادات. التفاصيل: ", "The pairing no longer works. Pair Nabra again in Settings. Details: ") + raw.prefix(160)
         }
         if raw.contains("disk image") || raw.contains("image mounter") {
             return t("الآيفون ما قبل ملفات المطوّر من آبل. تأكد من الإنترنت وجرّب مرة تانية. التفاصيل: ", "The iPhone didn't load Apple's developer files. Check the internet and try again. Details: ") + raw.prefix(160)

@@ -1,6 +1,7 @@
 #if !targetEnvironment(simulator)
 import Foundation
 import NabraCore
+import Network
 
 /// One connection to this iPhone's own developer services, through the local VPN (Direct/ in Rust).
 /// Adapted from Autopilot's DirectControl, MIT (Licenses/Autopilot-MIT.txt).
@@ -30,10 +31,28 @@ final class PhoneLink: @unchecked Sendable {
         if lock.withLock({ held }) != nil { return }
         guard Self.isPaired else { throw ActionError("not paired") }
         try await Loopback.start()
-        let port = await PairingPort.find() ?? 0
-        do { try await open(port, DiskImage.downloaded) } catch let e as ActionError where e.description.contains("disk image isn't loaded") {
-            try await open(port, try await DiskImage.download())
+        // Right after pairing, or after joining Wi-Fi, the service can take a few seconds to start listening.
+        for attempt in 1... {
+            let port = await PairingPort.find() ?? 0
+            do {
+                do { try await open(port, DiskImage.downloaded) } catch let e as ActionError where e.description.contains("disk image isn't loaded") {
+                    try await open(port, try await DiskImage.download())
+                }
+                return
+            } catch let e as ActionError where e.description.contains("pairing service") {
+                if attempt < 3 { try await Task.sleep(for: .seconds(2)); continue }
+                let wifi = await Self.onWiFi()
+                throw ActionError("\(wifi ? "service closed" : "no wifi") (\(e.description), port \(port))")
+            }
         }
+    }
+
+    /// iOS keeps its pairing service closed while the phone isn't on Wi-Fi.
+    private static func onWiFi() async -> Bool {
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        defer { monitor.cancel() }
+        for await path in monitor { return path.status == .satisfied }
+        return false
     }
 
     private func open(_ port: UInt16, _ image: URL?) async throws {

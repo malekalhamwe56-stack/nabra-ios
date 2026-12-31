@@ -47,6 +47,38 @@ impl Dead {
     }
 }
 
+/// How many ports from the usual one on are searched when the service isn't where it should be.
+const RP_PORTS: u16 = 64;
+/// How long a port that takes the connection gets to prove it is the pairing service.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// The ports to try: the one the phone named, the usual one, then those after it.
+fn candidates(port: u16) -> impl Iterator<Item = u16> {
+    std::iter::once(port).chain((RP_PORT..RP_PORT + RP_PORTS).filter(move |p| *p != port))
+}
+
+/// The pairing service, wherever it listens. A closed port refuses at once, so the search costs little.
+async fn pair(host: IpAddr, port: u16, rp_path: &str) -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>, String> {
+    let (mut closed, mut failed) = (None, None);
+    for port in candidates(port) {
+        let stream = match tokio::time::timeout(Duration::from_secs(2), TcpStream::connect((host, port))).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => { closed.get_or_insert(format!("pairing service: {e}")); continue }
+            // Nothing answers at all: the VPN carries nothing, and the other ports would be the same.
+            Err(_) => { closed.get_or_insert("pairing service: no answer".into()); break }
+        };
+        let mut file = RpPairingFile::read_from_file(rp_path).await.map_err(|e| format!("pairing file: {e:?}"))?;
+        let mut pairing = RemotePairingClient::new(RpPairingSocket::new(stream), RP_HOST);
+        match tokio::time::timeout(VERIFY_TIMEOUT, pairing.connect(&mut file, async || String::new())).await {
+            Ok(Ok(())) => return Ok(pairing),
+            Ok(Err(e)) => { failed.get_or_insert(format!("pair verify on {port}: {e:?}")); }
+            Err(_) => { failed.get_or_insert(format!("pair verify on {port}: timed out")); }
+        }
+    }
+    // An open port that failed says more than the closed ones.
+    Err(failed.or(closed).unwrap_or_else(|| "pairing service: not found".into()))
+}
+
 /// The way in to the phone's developer services: the pairing, the tunnel it opens, and what the phone offers.
 pub struct Tunnel {
     _pairing: RemotePairingClient<RpPairingSocket<TcpStream>>,
@@ -57,10 +89,7 @@ pub struct Tunnel {
 
 impl Tunnel {
     pub async fn open(host: IpAddr, port: u16, rp_path: &str) -> Result<Self, String> {
-        let mut file = RpPairingFile::read_from_file(rp_path).await.map_err(|e| format!("pairing file: {e:?}"))?;
-        let stream = TcpStream::connect((host, port)).await.map_err(|e| format!("pairing service: {e}"))?;
-        let mut pairing = RemotePairingClient::new(RpPairingSocket::new(stream), RP_HOST);
-        pairing.connect(&mut file, async || String::new()).await.map_err(|e| format!("pair verify: {e:?}"))?;
+        let mut pairing = pair(host, port, rp_path).await?;
         let port = pairing.create_tcp_listener().await.map_err(|e| format!("tunnel listener: {e:?}"))?;
         let stream = TcpStream::connect((host, port)).await.map_err(|e| format!("tunnel port: {e}"))?;
         let tunnel = connect_tls_psk_tunnel_native(stream, pairing.encryption_key())
@@ -336,5 +365,24 @@ mod tests {
         assert_eq!(path.last(), Some(&(0, 0, 250)));
         assert_eq!(path.len(), 26);
         assert!(path.windows(2).all(|w| w[0].2 < w[1].2 && w[0].0 > w[1].0));
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn searches_the_named_port_first_and_each_port_once() {
+        let ports: Vec<u16> = candidates(49160).collect();
+        assert_eq!(ports[..3], [49160, 49152, 49153]);
+        assert_eq!(ports.len(), 64);
+        assert_eq!(candidates(50000).count(), 65);
+    }
+
+    #[tokio::test]
+    async fn says_refused_when_every_port_is_closed() {
+        let e = pair("127.0.0.1".parse().unwrap(), 1, "/nonexistent").await.err().unwrap();
+        assert!(e.contains("refused"), "{e}");
     }
 }
