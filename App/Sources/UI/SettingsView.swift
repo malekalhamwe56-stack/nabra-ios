@@ -67,6 +67,7 @@ struct SettingsView: View {
 
                 if app.pairing.isPaired {
                     Section {
+                        if app.phoneStatus == .ready { Button(app.t("اقطع الاتصال وطفّي الـ VPN", "Disconnect and turn the VPN off")) { app.disconnectPhone() } }
                         Button(app.t("إلغاء اقتران الهاتف", "Forget phone pairing"), role: .destructive) { app.forgetPhone() }
                     } footer: {
                         Text(app.t("ملف الاقتران بيعطي تحكم كامل بالهاتف. محفوظ بهالتطبيق بس، وما بيدخل بالنسخ الاحتياطي.",

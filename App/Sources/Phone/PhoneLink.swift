@@ -26,30 +26,68 @@ final class PhoneLink: @unchecked Sendable {
         lock.withLock { defer { held = new }; return held }
     }
 
+    /// What the person has to do for a connection on cellular alone. iOS closes its pairing service there, but
+    /// opens it when the phone has no network at all, and a connection made then stays up on 5G.
+    enum Step { case cutCellular, restoreCellular }
+
+    /// The connection is gone and a request couldn't bring it back.
+    var onLost: ((String) -> Void)?
+    private var opening: OpaquePointer?
+    private var onTunnel: (() -> Void)?
+
     /// Connects unless that is done. The first time ever this downloads Apple's developer image, about 20 MB.
-    func connect() async throws {
+    /// With `guide` it can wait up to three minutes for the person to do the steps it is told.
+    func connect(guide: ((Step) -> Void)? = nil) async throws {
         if lock.withLock({ held }) != nil { return }
         guard Self.isPaired else { throw ActionError("not paired") }
         try await Loopback.start()
-        // Right after pairing, or after joining Wi-Fi, the service can take a few seconds to start listening.
-        for attempt in 1... {
-            let port = await PairingPort.find() ?? 0
-            do {
-                do { try await open(port, DiskImage.downloaded) } catch let e as ActionError where e.description.contains("disk image isn't loaded") {
-                    try await open(port, try await DiskImage.download())
-                }
-                return
-            } catch let e as ActionError where e.description.contains("pairing service") {
-                if attempt < 3 { try await Task.sleep(for: .seconds(2)); continue }
-                let wifi = await Self.onWiFi()
-                throw ActionError("\(wifi ? "service closed" : "no wifi") (\(e.description), port \(port))")
+        var tries = 0
+        while true {
+            tries += 1
+            // Bonjour usually names the port. If it doesn't, the second try looks through all of them.
+            let port = await PairingPort.find() ?? (tries == 2 ? 0 : 49152)
+            do { return try await openLoadingImage(port) } catch let e as ActionError where e.description.contains("pairing service") {
+                try Task.checkCancellation()
+                let wifi = await Self.has(.wifi)
+                if !wifi, let guide { return try await connectOnCellular(guide) }
+                guard wifi, tries < 3 else { throw ActionError("\(wifi ? "service closed" : "no wifi") (\(e.description), port \(port))") }
+                try await Task.sleep(for: .seconds(2))
             }
         }
     }
 
-    /// iOS keeps its pairing service closed while the phone isn't on Wi-Fi.
-    private static func onWiFi() async -> Bool {
-        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private func connectOnCellular(_ guide: (Step) -> Void) async throws {
+        // Everything that needs the internet comes first.
+        if DiskImage.downloaded == nil { _ = try await DiskImage.download() }
+        guide(.cutCellular)
+        lock.withLock { onTunnel = { [weak self] in self?.lock.withLock { self?.onTunnel = nil }; self?.tunnelUp?() } }
+        defer { lock.withLock { onTunnel = nil } }
+        let by = ContinuousClock.now + .seconds(180)
+        var tries = 0
+        while ContinuousClock.now < by {
+            try Task.checkCancellation()
+            tries += 1
+            let offline = await !Self.has(nil)
+            let port = await PairingPort.find() ?? (offline && tries % 4 == 0 ? 0 : 49152)
+            do { return try await openLoadingImage(port) } catch let e as ActionError where e.description.contains("pairing service") {
+                try await Task.sleep(for: .milliseconds(500))
+            }
+        }
+        throw ActionError("cellular wait over")
+    }
+
+    /// Called from the control library's thread once the phone has let Nabra in during `connectOnCellular`.
+    var tunnelUp: (() -> Void)?
+
+    private func openLoadingImage(_ port: UInt16) async throws {
+        do { try await open(port, DiskImage.downloaded) } catch let e as ActionError where e.description.contains("disk image isn't loaded") {
+            try await open(port, try await DiskImage.download())
+        }
+    }
+
+    /// Whether the phone is on this kind of network, or on any with nil.
+    static func has(_ kind: NWInterface.InterfaceType?) async -> Bool {
+        let monitor = kind.map { NWPathMonitor(requiredInterfaceType: $0) } ?? NWPathMonitor(prohibitedInterfaceTypes: [.other, .loopback])
         defer { monitor.cancel() }
         for await path in monitor { return path.status == .satisfied }
         return false
@@ -58,11 +96,20 @@ final class PhoneLink: @unchecked Sendable {
     private func open(_ port: UInt16, _ image: URL?) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             work.async { [self] in
-                guard let s = sd_open(Loopback.address, port, Self.pairingFile.path, image?.path, nil, { _, _ in }) else {
+                // The app keeps its one PhoneLink for as long as it runs, so the pointer stays good.
+                let me = Unmanaged.passUnretained(self).toOpaque()
+                guard let s = sd_open(Loopback.address, port, Self.pairingFile.path, image?.path, me, { ctx, text in
+                    guard let ctx, let text, String(cString: text) == "tunnel up" else { return }
+                    let link = Unmanaged<PhoneLink>.fromOpaque(ctx).takeUnretainedValue()
+                    link.lock.withLock { link.onTunnel }?()
+                }) else {
                     return c.resume(throwing: ActionError("phone control could not start"))
                 }
+                lock.withLock { opening = s }
                 var err = [CChar](repeating: 0, count: 1024)
-                if sd_connect(s, &err, err.count) == 0 {
+                let code = sd_connect(s, &err, err.count)
+                lock.withLock { opening = nil }
+                if code == 0 {
                     if let old = swap(s) { sd_close(old) }
                     c.resume()
                 } else {
@@ -74,6 +121,7 @@ final class PhoneLink: @unchecked Sendable {
     }
 
     func disconnect() {
+        lock.withLock { if let opening { sd_cancel(opening) } }
         let old = swap(nil)
         if let old { sd_cancel(old) }
         work.async { if let old { sd_close(old) } }
@@ -91,7 +139,12 @@ final class PhoneLink: @unchecked Sendable {
                 var err = [CChar](repeating: 0, count: 512)
                 // Never sent twice: part of a failed request may have reached the phone.
                 if let value = body(s, &err, err.count) { c.resume(returning: value) }
-                else { c.resume(throwing: ActionError(String(cString: err))) }
+                else {
+                    let why = String(cString: err)
+                    // The library tried to reconnect and the phone's service is closed, as after losing Wi-Fi.
+                    if why.contains("pairing service"), let old = swap(nil) { sd_close(old); onLost?(why) }
+                    c.resume(throwing: ActionError(why))
+                }
             }
         }
     }

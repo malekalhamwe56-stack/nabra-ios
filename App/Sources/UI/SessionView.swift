@@ -152,8 +152,8 @@ struct PhoneSetupCard: View {
             Button(app.t("إلغاء", "Cancel")) { app.pairing.cancel() }.buttonStyle(.bordered).tint(.white)
         case .idle, .failed:
             if case .failed(let why) = app.pairing.state { Text(why).font(.footnote).foregroundStyle(.orange) }
-            Text(app.t("بعد الاقتران بيقدر نبرة يشوف ويضغط بكل تطبيقاتك وقت تطلب. لازم وضع المطوّر والواي فاي شغالين.",
-                       "After pairing, Nabra can see and touch all your apps when you ask. Developer Mode and Wi-Fi must be on."))
+            Text(app.t("بعد الاقتران بيقدر نبرة يشوف ويضغط بكل تطبيقاتك وقت تطلب. لازم وضع المطوّر شغال.",
+                       "After pairing, Nabra can see and touch all your apps when you ask. Developer Mode must be on."))
                 .foregroundStyle(.secondary)
             Button(app.t("ابدأ الاقتران", "Start pairing")) { app.pairing.start(language: app.language) }.buttonStyle(.borderedProminent)
         }
@@ -165,6 +165,21 @@ struct PhoneSetupCard: View {
             HStack(spacing: 12) {
                 ProgressView()
                 Text(app.t("عم وصّل. أول مرة بتاخد دقيقة وبتنزّل 20MB من ملفات آبل.", "Connecting. The first time takes a minute and downloads 20 MB of Apple's files."))
+            }
+        case .cutCellular:
+            Label(app.t("اطفي بيانات الهاتف لحظة", "Turn Cellular Data off for a moment"), systemImage: "antenna.radiowaves.left.and.right.slash").font(.headline)
+            Text(app.t("اسحب من الزاوية اليمين فوق لتفتح مركز التحكم، واضغط على بيانات الهاتف لتطفيها. نبرة بيوصل لحاله، وبعدها بترجّعها.",
+                       "Swipe down from the top-right corner for Control Center and tap Cellular Data off. Nabra connects by itself, then you turn it back on."))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                ProgressView()
+                Button(app.t("إلغاء", "Cancel")) { app.disconnectPhone() }.buttonStyle(.bordered).tint(.white)
+            }
+        case .restoreCellular:
+            Label(app.t("هلق رجّع شغّل بيانات الهاتف", "Now turn Cellular Data back on"), systemImage: "antenna.radiowaves.left.and.right").font(.headline)
+            HStack(spacing: 12) {
+                ProgressView()
+                Text(app.t("عم جهّز ملفات آبل، وبدها إنترنت.", "Getting Apple's files ready, which needs the internet.")).foregroundStyle(.secondary)
             }
         default:
             if case .failed(let why) = app.phoneStatus { Text(why).font(.footnote).foregroundStyle(.orange) }

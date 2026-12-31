@@ -90,7 +90,7 @@ impl SdSession {
     fn call(&self, job: Job) -> Result<(), Failed> {
         let tx = self.tx.as_ref().ok_or("closed")?;
         // Connecting may load the disk image, which takes longer than any other request.
-        let limit = if matches!(job, Job::Connect) { link::OPEN_TIMEOUT * 2 + ddi::LOAD_TIMEOUT + Duration::from_secs(5) } else { CALL_TIMEOUT };
+        let limit = if matches!(job, Job::Connect) { link::OPEN_TIMEOUT * 2 + link::ONLINE_TIMEOUT + ddi::LOAD_TIMEOUT + Duration::from_secs(5) } else { CALL_TIMEOUT };
         let (reply, answer) = oneshot::channel();
         tx.send(Request { job, reply }).map_err(|_| "closed")?;
         self.rt.block_on(async {
@@ -120,7 +120,7 @@ async fn serve(host: IpAddr, port: u16, rp_path: String, disk_image: Option<Path
             }
             _ = async { match retry { Some((at, _)) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                 let wait = retry.map_or(Duration::from_secs(1), |(_, w)| w);
-                match Link::open(host, port, &rp_path, disk_image.as_deref()).await {
+                match Link::open(host, port, &rp_path, disk_image.as_deref(), &*note).await {
                     Ok(l) => { note("reconnected"); link = Some(l); retry = None; }
                     Err(e) => { note(&format!("reconnect failed: {e}")); retry = Some((Instant::now() + wait, (wait * 2).min(RETRY_MAX))); }
                 }
@@ -136,7 +136,7 @@ async fn serve(host: IpAddr, port: u16, rp_path: String, disk_image: Option<Path
             link = None;
         }
         if link.is_none() {
-            match Link::open(host, port, &rp_path, disk_image.as_deref()).await {
+            match Link::open(host, port, &rp_path, disk_image.as_deref(), &*note).await {
                 Ok(l) => { link = Some(l); retry = None; }
                 Err(e) => {
                     let _ = reply.send(Err(e.into()));
@@ -200,7 +200,7 @@ unsafe fn report<T>(result: Result<T, Failed>, err: *mut c_char, err_len: usize)
 /// Starts a session for the services at `host`; nothing connects until the first call.
 /// Returns null on bad arguments.
 ///
-/// `port` is the pairing service's, or 0 for the usual one.
+/// `port` is the pairing service's, or 0 to look for it.
 ///
 /// `disk_image` is the folder of the downloaded developer disk image, loaded when the phone has none; it may
 /// be null.
@@ -221,7 +221,6 @@ pub unsafe extern "C" fn sd_open(
         return std::ptr::null_mut();
     };
     let Ok(host) = host.parse::<IpAddr>() else { return std::ptr::null_mut() };
-    let port = if port == 0 { link::RP_PORT } else { port };
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else {
         return std::ptr::null_mut();
     };

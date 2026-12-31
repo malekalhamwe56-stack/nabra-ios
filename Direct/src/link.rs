@@ -47,36 +47,83 @@ impl Dead {
     }
 }
 
-/// How many ports from the usual one on are searched when the service isn't where it should be.
-const RP_PORTS: u16 = 64;
 /// How long a port that takes the connection gets to prove it is the pairing service.
-const VERIFY_TIMEOUT: Duration = Duration::from_secs(6);
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many ports are knocked on at once in a search.
+const BATCH: usize = 256;
+/// How long to wait for the internet before loading the disk image: Apple signs each load. On cellular the
+/// phone may just have been taken offline to wake its pairing service.
+pub const ONLINE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The ports to try: the one the phone named, the usual one, then those after it.
-fn candidates(port: u16) -> impl Iterator<Item = u16> {
-    std::iter::once(port).chain((RP_PORT..RP_PORT + RP_PORTS).filter(move |p| *p != port))
+enum Knock {
+    Open(TcpStream),
+    Closed(String),
+    Silent,
 }
 
-/// The pairing service, wherever it listens. A closed port refuses at once, so the search costs little.
+async fn knock(host: IpAddr, port: u16) -> Knock {
+    match tokio::time::timeout(Duration::from_secs(2), TcpStream::connect((host, port))).await {
+        Ok(Ok(s)) => Knock::Open(s),
+        Ok(Err(e)) => Knock::Closed(format!("pairing service: {e}")),
+        Err(_) => Knock::Silent,
+    }
+}
+
+async fn verify(stream: TcpStream, port: u16, rp_path: &str) -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>, String> {
+    let mut file = RpPairingFile::read_from_file(rp_path).await.map_err(|e| format!("pairing file: {e:?}"))?;
+    let mut pairing = RemotePairingClient::new(RpPairingSocket::new(stream), RP_HOST);
+    match tokio::time::timeout(VERIFY_TIMEOUT, pairing.connect(&mut file, async || String::new())).await {
+        Ok(Ok(())) => Ok(pairing),
+        Ok(Err(e)) => Err(format!("pair verify on {port}: {e:?}")),
+        Err(_) => Err(format!("pair verify on {port}: timed out")),
+    }
+}
+
+/// The ports of `range` that take a connection. A closed port refuses at once, so all of them take seconds.
+async fn open_ports(host: IpAddr, range: std::ops::RangeInclusive<u16>) -> Vec<u16> {
+    let mut open = Vec::new();
+    for batch in range.collect::<Vec<_>>().chunks(BATCH) {
+        let knocks = batch.iter().map(|&p| async move { matches!(knock(host, p).await, Knock::Open(_)).then_some(p) });
+        open.extend(futures_util::future::join_all(knocks).await.into_iter().flatten());
+    }
+    open
+}
+
+/// The pairing service at `port`. With port 0 it is looked for: at the usual port, then at every port iOS
+/// gives out, because after some time without a restart the service can move anywhere among them.
 async fn pair(host: IpAddr, port: u16, rp_path: &str) -> Result<RemotePairingClient<RpPairingSocket<TcpStream>>, String> {
-    let (mut closed, mut failed) = (None, None);
-    for port in candidates(port) {
-        let stream = match tokio::time::timeout(Duration::from_secs(2), TcpStream::connect((host, port))).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => { closed.get_or_insert(format!("pairing service: {e}")); continue }
-            // Nothing answers at all: the VPN carries nothing, and the other ports would be the same.
-            Err(_) => { closed.get_or_insert("pairing service: no answer".into()); break }
-        };
-        let mut file = RpPairingFile::read_from_file(rp_path).await.map_err(|e| format!("pairing file: {e:?}"))?;
-        let mut pairing = RemotePairingClient::new(RpPairingSocket::new(stream), RP_HOST);
-        match tokio::time::timeout(VERIFY_TIMEOUT, pairing.connect(&mut file, async || String::new())).await {
-            Ok(Ok(())) => return Ok(pairing),
-            Ok(Err(e)) => { failed.get_or_insert(format!("pair verify on {port}: {e:?}")); }
-            Err(_) => { failed.get_or_insert(format!("pair verify on {port}: timed out")); }
+    let first = if port == 0 { RP_PORT } else { port };
+    let mut why = match knock(host, first).await {
+        Knock::Open(stream) => match verify(stream, first, rp_path).await {
+            Ok(pairing) => return Ok(pairing),
+            Err(e) => e,
+        },
+        Knock::Closed(e) => e,
+        // The VPN carries nothing, and the other ports would be the same.
+        Knock::Silent => return Err("pairing service: no answer".into()),
+    };
+    if port == 0 {
+        for p in open_ports(host, RP_PORT + 1..=u16::MAX).await {
+            let Knock::Open(stream) = knock(host, p).await else { continue };
+            match verify(stream, p, rp_path).await {
+                Ok(pairing) => return Ok(pairing),
+                // Something else may listen there: the reason stays the first one, with this beside it.
+                Err(e) => why = format!("{why}; {e}"),
+            }
         }
     }
-    // An open port that failed says more than the closed ones.
-    Err(failed.or(closed).unwrap_or_else(|| "pairing service: not found".into()))
+    Err(why)
+}
+
+/// Waits until Apple's signing server can be reached, or gives up waiting and lets the load say what is wrong.
+async fn online() {
+    let by = Instant::now() + ONLINE_TIMEOUT;
+    while Instant::now() < by {
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(("gs.apple.com", 443))).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 /// The way in to the phone's developer services: the pairing, the tunnel it opens, and what the phone offers.
@@ -134,12 +181,15 @@ pub struct Link {
 
 impl Link {
     /// `disk_image` is where the downloaded disk image is, loaded if the phone has none (`ddi::load`).
-    pub async fn open(host: IpAddr, port: u16, rp_path: &str, disk_image: Option<&Path>) -> Result<Self, String> {
+    /// `note` hears "tunnel up" once the phone has let us in, before the disk image and the rest.
+    pub async fn open(host: IpAddr, port: u16, rp_path: &str, disk_image: Option<&Path>, note: &(dyn Fn(&str) + Send + Sync)) -> Result<Self, String> {
         let late = |_| "timed out reaching the phone's services".to_string();
         let mut by = Instant::now() + OPEN_TIMEOUT;
         let mut tunnel = tokio::time::timeout_at(by, Tunnel::open(host, port, rp_path)).await.map_err(late)??;
+        note("tunnel up");
         if !tunnel.handshake.services.contains_key(ddi::INPUT_SERVICE) {
             let dir = disk_image.ok_or("the developer disk image isn't loaded")?;
+            online().await;
             tokio::time::timeout(ddi::LOAD_TIMEOUT, ddi::load(&mut tunnel, dir)).await.map_err(|_| "disk image: timed out")??;
             by = Instant::now() + OPEN_TIMEOUT;
         }
@@ -372,17 +422,17 @@ mod tests {
 mod port_tests {
     use super::*;
 
-    #[test]
-    fn searches_the_named_port_first_and_each_port_once() {
-        let ports: Vec<u16> = candidates(49160).collect();
-        assert_eq!(ports[..3], [49160, 49152, 49153]);
-        assert_eq!(ports.len(), 64);
-        assert_eq!(candidates(50000).count(), 65);
+    #[tokio::test]
+    async fn finds_an_open_port_among_closed_ones() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let from = port.saturating_sub(300);
+        assert!(open_ports("127.0.0.1".parse().unwrap(), from..=port).await.contains(&port));
     }
 
     #[tokio::test]
-    async fn says_refused_when_every_port_is_closed() {
+    async fn a_named_port_that_is_closed_says_refused() {
         let e = pair("127.0.0.1".parse().unwrap(), 1, "/nonexistent").await.err().unwrap();
-        assert!(e.contains("refused"), "{e}");
+        assert!(e.contains("pairing service") && e.contains("refused"), "{e}");
     }
 }

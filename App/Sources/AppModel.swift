@@ -39,7 +39,7 @@ final class AppModel {
     var speaks: Bool { didSet { keep(speaks, "speaks"); if !speaks { voice.silence() } } }
 
     /// Connecting to the phone's own services: only on a real iPhone.
-    enum PhoneStatus: Equatable { case off, connecting, ready, failed(String) }
+    enum PhoneStatus: Equatable { case off, connecting, cutCellular, restoreCellular, ready, failed(String) }
     private(set) var phoneStatus = PhoneStatus.off
     let pairing = PhonePairing()
     let web = WebDriver()
@@ -47,6 +47,9 @@ final class AppModel {
     @ObservationIgnored private let phone = PhoneLink()
     #endif
     @ObservationIgnored private let awake = StayAwake()
+    @ObservationIgnored private var connecting: Task<Void, Never>?
+    /// Whether this connection needed the person to turn Cellular Data off for a moment.
+    @ObservationIgnored private var guided = false
     @ObservationIgnored private var idleTimer: Task<Void, Never>?
     @ObservationIgnored private let voice = VoiceIO()
     @ObservationIgnored private let services = AppleServices()
@@ -410,26 +413,56 @@ final class AppModel {
     /// Connects with Nabra in front, because the first time iOS asks to allow the local VPN.
     func connectPhone() {
         #if !targetEnvironment(simulator)
-        guard phoneStatus != .connecting else { return }
+        guard connecting == nil else { return }
         phoneStatus = .connecting
-        Task {
+        phone.onLost = { why in Task { @MainActor [weak self] in
+            guard let self, self.phoneStatus == .ready else { return }
+            self.phoneStatus = .failed(self.explain(why))
+        } }
+        phone.tunnelUp = { Task { @MainActor [weak self] in
+            if self?.phoneStatus == .cutCellular { self?.phoneStatus = .restoreCellular }
+        } }
+        connecting = Task {
+            guided = false
+            defer { connecting = nil; if guided, !isBusy { awake.stop() } }
             do {
-                try await phone.connect()
+                try await phone.connect { step in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.phoneStatus == .connecting else { return }
+                        self.guided = true
+                        // The person may go to Settings for this, and Nabra has to keep trying meanwhile.
+                        self.awake.start()
+                        self.phoneStatus = step == .cutCellular ? .cutCellular : .restoreCellular
+                    }
+                }
                 _ = try await phone.apps()
+                try Task.checkCancellation()
                 phoneStatus = .ready
+                if guided {
+                    let done = t("وصلت! رجّع شغّل بيانات الهاتف، وبضل شغال عالـ 5G.", "Connected! Turn Cellular Data back on. I'll keep working on 5G.")
+                    add(.agent, done)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    if speaks, isListening { voice.speak(done) }
+                }
             } catch {
                 phone.disconnect()
-                phoneStatus = .failed(explain("\(error)"))
+                phoneStatus = Task.isCancelled ? .off : .failed(explain("\(error)"))
             }
         }
         #endif
     }
 
-    func forgetPhone() {
+    /// Ends a connection, or the wait for one, and takes the local VPN down with it.
+    func disconnectPhone() {
         #if !targetEnvironment(simulator)
+        connecting?.cancel()
         phone.disconnect()
         #endif
         phoneStatus = .off
+    }
+
+    func forgetPhone() {
+        disconnectPhone()
         pairing.forget()
     }
 
@@ -439,17 +472,21 @@ final class AppModel {
         idleTimer?.cancel()
         idleTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(300))
-            guard !Task.isCancelled, let self, !self.isBusy else { return }
+            // While Nabra waits to be called it stays connected. Without Wi-Fi it does too: coming back takes work.
+            guard !Task.isCancelled, let self, !self.isBusy, !self.answersToName else { return }
             #if !targetEnvironment(simulator)
-            self.phone.disconnect()
+            guard await PhoneLink.has(.wifi), !Task.isCancelled, !self.isBusy else { return }
             #endif
-            self.phoneStatus = .off
+            self.disconnectPhone()
         }
     }
 
     private func explain(_ raw: String) -> String {
         if raw.contains("no wifi") {
-            return t("الاقتران تمام، بس الآيفون مو متصل بواي فاي. اتصل بشبكة واي فاي واضغط وصّل.", "Pairing is fine, but this iPhone isn't on Wi-Fi. Join a Wi-Fi network, then tap Connect.")
+            return t("انقطع الاتصال بخدمات الهاتف لأنك مو على واي فاي. افتح نبرة واضغط وصّل.", "The connection to the phone's services dropped because you're not on Wi-Fi. Open Nabra and tap Connect.")
+        }
+        if raw.contains("cellular wait over") {
+            return t("ما قدرت أوصل خلال 3 دقايق. اضغط وصّل، وبعدها اطفي بيانات الهاتف وخلّي نبرة قدامك.", "I couldn't connect within 3 minutes. Tap Connect, then turn Cellular Data off with Nabra open.")
         }
         if raw.contains("service closed") {
             return t("الاقتران تمام، بس خدمة المطوّر بالآيفون مسكّرة. أعد تشغيل الهاتف، افتح نبرة واضغط وصّل. التفاصيل: ", "Pairing is fine, but the iPhone's developer service is closed. Restart the iPhone, open Nabra and tap Connect. Details: ") + raw.prefix(160)

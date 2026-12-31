@@ -8,7 +8,7 @@ typedef struct SdSession SdSession;
 typedef struct { uint16_t x; uint16_t y; uint32_t at_ms; } SdPoint;
 typedef void (*SdNoteCallback)(void *ctx, const char *text);
 
-/// `port`: the pairing service's, or 0 for the usual one.
+/// `port`: the pairing service's, or 0 to look for it.
 /// `disk_image`: folder of the downloaded developer disk image, loaded when the phone has none, or NULL.
 SdSession *sd_open(const char *host, uint16_t port, const char *pairing_path, const char *disk_image, void *ctx,
                    SdNoteCallback on_note);
